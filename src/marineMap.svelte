@@ -6099,8 +6099,7 @@
             <span class="popup-label">MMSI</span>
             <a
               class="popup-value popup-link"
-              href="https://www.marinetraffic.com/en/ais/details/ships/mmsi:{popupState.content
-                .mmsi}"
+              href="https://www.vesselfinder.com/vessels/details/{popupState.content.mmsi}"
               target="_blank">{popupState.content.mmsi} ↗</a
             >
           </div>
