@@ -348,9 +348,7 @@ export function getMidFromMmsi(mmsi: string | null | undefined): string | null {
   return m.substring(0, 3);
 }
 
-export function getCountryFromMmsi(
-  mmsi: string | null | undefined,
-): CountryEntry | null {
+export function getCountryFromMmsi(mmsi: string | null | undefined): CountryEntry | null {
   const mid = getMidFromMmsi(mmsi);
   if (!mid) return null;
   return MID_TO_COUNTRY[mid] ?? null;
@@ -367,4 +365,14 @@ export function flagEmoji(iso: string): string {
   const b = iso.toUpperCase().charCodeAt(1) - 65;
   if (a < 0 || a > 25 || b < 0 || b > 25) return "";
   return String.fromCodePoint(A + a) + String.fromCodePoint(A + b);
+}
+
+// MarineTraffic vessel page for an MMSI. Returns null unless the MMSI has
+// 7-9 digits (after stripping separators), so callers can skip the link
+// for malformed or placeholder identities.
+export function marineTrafficUrl(mmsi: string | null | undefined): string | null {
+  if (!mmsi) return null;
+  const m = mmsi.replace(/\D/g, "");
+  if (m.length < 7 || m.length > 9) return null;
+  return `https://www.marinetraffic.com/en/ais/details/ships/mmsi:${m}`;
 }
