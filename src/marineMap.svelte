@@ -6094,6 +6094,17 @@
           <span class="popup-label">LNG</span>
           <span class="popup-value">{formatCoord(popupState.content.lng, false)}</span>
         </div>
+        {#if !popupState.content.isMyBoat && /^\d+$/.test(popupState.content.mmsi)}
+          <div class="popup-row">
+            <span class="popup-label">MMSI</span>
+            <a
+              class="popup-value popup-link"
+              href="https://www.marinetraffic.com/en/ais/details/ships/mmsi:{popupState.content
+                .mmsi}"
+              target="_blank">{popupState.content.mmsi} ↗</a
+            >
+          </div>
+        {/if}
         {#if popupState.content.length != null}
           <div class="popup-row">
             <span class="popup-label">LEN</span>
@@ -7492,6 +7503,10 @@
     font-variant-numeric: tabular-nums;
     font-family: ui-monospace, monospace;
     text-wrap: nowrap;
+  }
+
+  .popup-link {
+    color: #7dd3fc;
   }
 
   .compass-arrow {
