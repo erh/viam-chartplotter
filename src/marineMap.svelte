@@ -4702,7 +4702,6 @@
       offset: [0, -18],
     });
     mapGlobal.map.addOverlay(aisTooltipOverlay);
-    let aisTooltipHideTimer: ReturnType<typeof setTimeout> | undefined;
 
     // Aircraft hover tooltip — dumps every field present in the ADS-B
     // reading, since which fields exist varies per aircraft.
@@ -4974,13 +4973,6 @@
           aisFound = true;
           if (aisTooltipElement) {
             aisTooltipElement.textContent = label;
-            if (mmsi && /^\d+$/.test(mmsi)) {
-              const link = document.createElement("a");
-              link.href = `https://www.marinetraffic.com/en/ais/details/ships/mmsi:${mmsi}`;
-              link.target = "_blank";
-              link.textContent = `MMSI ${mmsi} ↗`;
-              aisTooltipElement.append(document.createElement("br"), link);
-            }
           }
           const geom = (feature as Feature).getGeometry();
           if (geom && geom.getType() === "Point") {
@@ -4991,12 +4983,8 @@
         },
         { hitTolerance: 3 }
       );
-      // Hide after a short delay, and not while the pointer is on the
-      // tooltip, so there's time to reach and click its link.
-      clearTimeout(aisTooltipHideTimer);
-      const overAisTooltip = aisTooltipElement?.contains(evt.originalEvent.target as Node);
-      if (!aisFound && !overAisTooltip) {
-        aisTooltipHideTimer = setTimeout(() => aisTooltipOverlay.setPosition(undefined), 300);
+      if (!aisFound) {
+        aisTooltipOverlay.setPosition(undefined);
       }
 
       // Aircraft hover tooltip — every key/value the module gave us for
@@ -6106,6 +6094,17 @@
           <span class="popup-label">LNG</span>
           <span class="popup-value">{formatCoord(popupState.content.lng, false)}</span>
         </div>
+        {#if !popupState.content.isMyBoat && /^\d+$/.test(popupState.content.mmsi)}
+          <div class="popup-row">
+            <span class="popup-label">MMSI</span>
+            <a
+              class="popup-value popup-link"
+              href="https://www.marinetraffic.com/en/ais/details/ships/mmsi:{popupState.content
+                .mmsi}"
+              target="_blank">{popupState.content.mmsi} ↗</a
+            >
+          </div>
+        {/if}
         {#if popupState.content.length != null}
           <div class="popup-row">
             <span class="popup-label">LEN</span>
@@ -6887,10 +6886,8 @@
     border-radius: 3px;
     font-size: 13px;
     white-space: nowrap;
+    pointer-events: none;
     box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
-  }
-  .ais-tooltip :global(a) {
-    color: #7dd3fc;
   }
   .ais-tooltip:empty {
     display: none;
@@ -7506,6 +7503,10 @@
     font-variant-numeric: tabular-nums;
     font-family: ui-monospace, monospace;
     text-wrap: nowrap;
+  }
+
+  .popup-link {
+    color: #7dd3fc;
   }
 
   .compass-arrow {
