@@ -421,31 +421,30 @@ struct ChartScreen: View {
     }
 
     /// Next-waypoint leg of the chartplotter route: straight-line from
-    /// the boat to the first nav-service waypoint at 10 s average SOG — the
+    /// the boat to the first nav-service waypoint at averaged SOG — the
     /// web app's routeStats.next (marineMap.svelte). The N2K sensor's
     /// DTW is deliberately NOT used here: it describes the boat nav
     /// system's own active waypoint, which may be a different route
     /// altogether (see n2kLeg).
     private var nextLeg: RouteLeg? {
         guard let s = client.state, let wp = client.route?.waypoints?.first else { return nil }
-        let sogKn = client.etaSogKn ?? 0
         let nm = haversineNM(s.lat, s.lng, wp.lat, wp.lng)
-        return RouteLeg(nm: nm, seconds: sogKn > 0.5 ? nm / sogKn * 3600 : nil)
+        return RouteLeg(nm: nm, seconds: etaSeconds(nm))
     }
 
     /// The boat nav system's (N2K) active waypoint: its own DTW, timed
     /// at its own closing velocity. Independent of the nav-service
-    /// route and shown as a separate block. Closing velocity is also the
-    /// 10 s average.
+    /// route and shown as a separate block. Closing velocity is averaged
+    /// the same way.
     private var n2kLeg: RouteLeg? {
         guard let nm = client.route?.distanceToWaypointNM, nm > 0 else { return nil }
         return RouteLeg(
-            nm: nm, seconds: client.route?.etaSeconds(closingMS: client.etaClosingMS))
+            nm: nm, seconds: client.route?.etaSeconds(closingHistory: client.closingHistory))
     }
 
     /// Whole-route leg: the nav service's distance remaining when it
     /// reports one, else the next leg plus every remaining
-    /// waypoint-to-waypoint hop; timed at 10 s average SOG. Only meaningful
+    /// waypoint-to-waypoint hop; timed at averaged SOG. Only meaningful
     /// with 2+ waypoints — with one, it's identical to nextLeg.
     private var finalLeg: RouteLeg? {
         guard let wps = client.route?.waypoints, wps.count >= 2,
@@ -460,8 +459,13 @@ struct ChartScreen: View {
                 prev = wp
             }
         }
-        let sogKn = client.etaSogKn ?? 0
-        return RouteLeg(nm: total, seconds: sogKn > 0.5 ? total / sogKn * 3600 : nil)
+        return RouteLeg(nm: total, seconds: etaSeconds(total))
+    }
+
+    /// Seconds to cover `nm` at the averaged SOG (scaled window, blank
+    /// while warming up or below 0.5 kn).
+    private func etaSeconds(_ nm: Double) -> Double? {
+        client.sogHistory.etaMinutes(minSpeed: 0.5) { nm / $0 * 60 }.map { $0 * 60 }
     }
 
     @ViewBuilder

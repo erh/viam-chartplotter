@@ -35,10 +35,19 @@ bool _validCoord(LatLng p) =>
     p.latitude.abs() <= 90 &&
     p.longitude.abs() <= 180;
 
+/// [minutesForNm], when given, times each distance instead of a flat
+/// [speedKn] — BoatState passes the scaled-window average (speed_average.dart).
 RouteStats? computeRouteStats(
-    LatLng? boat, List<NavWaypoint> waypoints, double? speedKn) {
+  LatLng? boat,
+  List<NavWaypoint> waypoints,
+  double? speedKn, {
+  double? Function(double nm)? minutesForNm,
+}) {
   if (boat == null || waypoints.isEmpty || !_validCoord(boat)) return null;
   final spd = speedKn ?? 0;
+  double? minutes(double nm) => minutesForNm != null
+      ? minutesForNm(nm)
+      : (spd > 0.1 ? (nm / spd) * 60 : null);
 
   final next = waypoints.first.pos;
   final nextMeters = _dist.distance(boat, next);
@@ -46,7 +55,7 @@ RouteStats? computeRouteStats(
   // hours = nm / kn; → minutes. Below steerage way SOG is GPS noise, so the
   // estimate would be garbage — blank it instead (web returns Infinity and
   // formats it as "—").
-  final double? nextMin = spd > 0.1 ? (nextNm / spd) * 60 : null;
+  final double? nextMin = minutes(nextNm);
 
   var totalMeters = nextMeters;
   var prev = next;
@@ -55,7 +64,7 @@ RouteStats? computeRouteStats(
     prev = waypoints[i].pos;
   }
   final totalNm = metersToNm(totalMeters);
-  final double? totalMin = spd > 0.1 ? (totalNm / spd) * 60 : null;
+  final double? totalMin = minutes(totalNm);
 
   return RouteStats(
     nextNm: nextNm,
@@ -79,8 +88,9 @@ String formatDurationMin(double? min) {
 /// Wall-clock arrival "14:05" → web formatEta; blank when unknowable.
 String formatEta(double? min, {DateTime? now}) {
   if (min == null || !min.isFinite || min <= 0) return '—';
-  final eta =
-      (now ?? DateTime.now()).add(Duration(seconds: (min * 60).round()));
+  final eta = (now ?? DateTime.now()).add(
+    Duration(seconds: (min * 60).round()),
+  );
   final hh = eta.hour.toString().padLeft(2, '0');
   final mm = eta.minute.toString().padLeft(2, '0');
   return '$hh:$mm';

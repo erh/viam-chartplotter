@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { getCookie, removeCookie, setCookie } from "typescript-cookie";
   // Importing the logo (rather than referencing /viam-logo.png in public/)
   // routes the URL through Vite's asset pipeline, so it honours the build's
@@ -9,7 +9,7 @@
   import type { BoatInfo, PositionPoint, Detection, DetectionConfig } from "./lib/BoatInfo";
   import { getCountryFromMmsi, flagEmoji } from "./lib/mmsi";
   import { metresToNm } from "./lib/autoRoute";
-  import { SpeedAverager } from "./lib/speedAverage";
+  import { SpeedAverager, etaMinutes } from "./lib/speedAverage";
   import {
     searchChart,
     framingFor,
@@ -668,17 +668,23 @@
     return best.along;
   }
 
-  // ETAs use SOG averaged over the last 10 s (src/lib/speedAverage.ts), not
-  // the instantaneous reading, so time-to-go doesn't jump every tick. Each new
-  // myBoat object from the parent is one reading.
+  // ETAs use SOG averaged over a window that scales with the trip (10 s /
+  // 30 s / 60 s), and stay blank for the first 10 s of readings — see
+  // src/lib/speedAverage.ts. Each new myBoat object from the parent with a
+  // real fix is one reading; etaSpeedTick bumps so ETAs recompute.
   const etaSpeedAverager = new SpeedAverager();
-  let etaSpeedKn = $state(0);
+  let etaSpeedTick = $state(0);
   $effect(() => {
-    const s = myBoat?.speed;
-    if (s == null) return;
-    etaSpeedAverager.add(Date.now(), s);
-    etaSpeedKn = etaSpeedAverager.average() ?? 0;
+    const b = myBoat;
+    if (!b || b.speed == null || !isValidCoordinate(b.location[0], b.location[1])) return;
+    etaSpeedAverager.add(Date.now(), b.speed);
+    untrack(() => etaSpeedTick++); // untracked: reading it here would loop
   });
+  // Minutes to cover `nm` at the scaled average speed; Infinity when unknown
+  // (warming up, or ≤ 0.1 kn), which the formatters show as "—".
+  function etaMinutesForNm(nm: number): number {
+    return etaMinutes(etaSpeedAverager, (v) => (nm / v) * 60, 0.1) ?? Infinity;
+  }
 
   // Derived overlay stats for the active route. Recomputes whenever the boat
   // pose or waypoint list changes.
@@ -686,7 +692,7 @@
     if (!navWaypoints || navWaypoints.length === 0 || !myBoat) return null;
     if (!isValidCoordinate(myBoat.location[0], myBoat.location[1])) return null;
 
-    const speedKn = etaSpeedKn;
+    void etaSpeedTick; // recompute as readings arrive
     const startLngLat: [number, number] = [myBoat.location[1], myBoat.location[0]];
 
     const next = navWaypoints[0];
@@ -695,7 +701,7 @@
     const nextNm = nextMeters / 1852;
     const nextBearing = bearingDeg([myBoat.location[0], myBoat.location[1]], [next.lat, next.lng]);
     // hours = nm / kn ; convert to minutes
-    const nextMin = speedKn > 0.1 ? (nextNm / speedKn) * 60 : Infinity;
+    const nextMin = etaMinutesForNm(nextNm);
 
     let totalMeters = nextMeters;
     let prev = nextLngLat;
@@ -705,7 +711,7 @@
       prev = cur;
     }
     const totalNm = totalMeters / 1852;
-    const totalMin = speedKn > 0.1 ? (totalNm / speedKn) * 60 : Infinity;
+    const totalMin = etaMinutesForNm(totalNm);
 
     return {
       next: {
@@ -5080,8 +5086,7 @@
             const line = geom as LineString;
             const target = line.getClosestPoint(evt.coordinate);
             const nm = distanceAlongLine(line.getCoordinates(), target) / 1852;
-            const speedKn = etaSpeedKn;
-            const min = speedKn > 0.1 ? (nm / speedKn) * 60 : Infinity;
+            const min = etaMinutesForNm(nm);
             if (routeEtaTooltipElement) {
               const parts = [`${nm.toFixed(2)} nm`];
               if (isFinite(min)) parts.push(formatDurationMin(min), `ETA ${formatEta(min)}`);

@@ -65,14 +65,12 @@ struct RouteInfo: Decodable, Equatable {
         distanceToWaypointM.map { $0 / 1852.0 }
     }
 
-    /// Seconds to the active waypoint at closing velocity `closingMS`
-    /// (the client's 10 s average of closingVelocityMS), when the boat
-    /// is actually closing.
-    func etaSeconds(closingMS: Double?) -> Double? {
-        guard let d = distanceToWaypointM, closingVelocityMS != nil,
-            let v = closingMS, v > 0.1
-        else { return nil }
-        return d / v
+    /// Seconds to the active waypoint at the averaged closing velocity
+    /// (`history`: the client's closingVelocityMS readings), when the
+    /// boat is actually closing and the average has warmed up.
+    func etaSeconds(closingHistory history: SpeedAverager) -> Double? {
+        guard let d = distanceToWaypointM, closingVelocityMS != nil else { return nil }
+        return history.etaMinutes(minSpeed: 0.1) { d / $0 / 60 }.map { $0 * 60 }
     }
 }
 
@@ -89,36 +87,67 @@ func haversineNM(_ lat1: Double, _ lng1: Double, _ lat2: Double, _ lng2: Double)
 
 /// Rolling average of a speed for ETA math — a port of the web's
 /// src/lib/speedAverage.ts (keep it and mobile's speed_average.dart in
-/// sync). Raw SOG jitters a knot or two tick to tick, which made the
-/// time-to-go and clock ETA jump every second; ETAs instead use the
-/// mean of every sample from the last 10 s. The window is anchored on
-/// the newest sample, not the wall clock, so a feed that pauses keeps
-/// its last average instead of going blank.
+/// sync). Raw SOG jitters a knot or two tick to tick, so ETAs use the
+/// mean of recent samples over a window that grows with the trip:
+/// rough ETA < 1 h → 10 s, < 12 h → 30 s, otherwise 60 s ("rough" =
+/// the ETA at the 10 s average). Until 10 s of readings have arrived
+/// there is no ETA at all — one or two readings are exactly the jitter
+/// being hidden. Past that, a longer window uses whatever history it
+/// has. Windows are anchored on the newest sample, not the wall clock,
+/// so a feed that pauses keeps its last average instead of going blank.
 struct SpeedAverager {
-    static let etaWindow: TimeInterval = 10
+    static let warmup: TimeInterval = 10
+    static let maxWindow: TimeInterval = 60
 
-    let window: TimeInterval
-    private var samples: [(t: Date, v: Double)] = []
-
-    init(window: TimeInterval = SpeedAverager.etaWindow) {
-        self.window = window
+    /// Averaging window for an ETA of roughly `roughMinutes`.
+    static func window(forEtaMinutes roughMinutes: Double) -> TimeInterval {
+        if roughMinutes < 60 { return 10 }
+        if roughMinutes < 12 * 60 { return 30 }
+        return 60
     }
+
+    private var samples: [(t: Date, v: Double)] = []
+    private var first: Date?
 
     /// Record a reading taken at `t`. Non-finite values are ignored.
     mutating func add(_ speed: Double, at t: Date = Date()) {
         guard speed.isFinite else { return }
         // A clock that steps backwards would leave the window anchored
         // in the future; start over rather than average across the jump.
-        if let last = samples.last, t < last.t { samples.removeAll() }
+        if let last = samples.last, t < last.t { clear() }
+        if first == nil { first = t }
         samples.append((t, speed))
-        let cutoff = t.addingTimeInterval(-window)
+        let cutoff = t.addingTimeInterval(-Self.maxWindow)
         samples.removeAll { $0.t <= cutoff }
     }
 
-    /// Mean of the samples in the window, or nil before the first one.
-    var average: Double? {
-        samples.isEmpty ? nil : samples.reduce(0.0) { $0 + $1.v } / Double(samples.count)
+    /// True once readings span the warm-up period.
+    var warm: Bool {
+        guard let last = samples.last, let first else { return false }
+        return last.t.timeIntervalSince(first) >= Self.warmup
     }
 
-    mutating func clear() { samples.removeAll() }
+    /// Mean of the samples within `window` of the newest, or nil while
+    /// still warming up.
+    func average(over window: TimeInterval = SpeedAverager.warmup) -> Double? {
+        guard warm, let last = samples.last else { return nil }
+        let cutoff = last.t.addingTimeInterval(-window)
+        let inWindow = samples.filter { $0.t > cutoff }
+        guard !inWindow.isEmpty else { return nil }
+        return inWindow.reduce(0.0) { $0 + $1.v } / Double(inWindow.count)
+    }
+
+    /// ETA in minutes using the scaled window. `minutesAt(speed)` turns a
+    /// speed into minutes to go; speeds at or below `minSpeed` mean "not
+    /// really moving" and give nil.
+    func etaMinutes(minSpeed: Double, _ minutesAt: (Double) -> Double) -> Double? {
+        guard let base = average(), base > minSpeed else { return nil }
+        let v = average(over: Self.window(forEtaMinutes: minutesAt(base))) ?? base
+        return v > minSpeed ? minutesAt(v) : nil
+    }
+
+    mutating func clear() {
+        samples.removeAll()
+        first = nil
+    }
 }

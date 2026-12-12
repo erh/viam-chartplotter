@@ -56,11 +56,15 @@ class TankStatus {
 class BoatState extends ChangeNotifier {
   LatLng? position;
   double? speedKn; // SOG, from linear velocity
-  // SOG averaged over the last 10 s, for ETAs only (web parity:
-  // src/lib/speedAverage.ts). Raw SOG jitters tick to tick, which made the
-  // time-to-go and clock ETA jump every second.
+  // SOG history for ETAs only (web parity: src/lib/speedAverage.ts). Raw SOG
+  // jitters tick to tick, so ETAs average it over a window that scales with
+  // the trip (10/30/60 s) and stay blank for the first 10 s of readings.
   final SpeedAverager _etaSpeed = SpeedAverager();
-  double? get etaSpeedKn => _etaSpeed.average;
+  @visibleForTesting
+  SpeedAverager get etaSpeedForTest => _etaSpeed;
+
+  /// SOG averaged over the last 10 s, or null while warming up.
+  double? get etaSpeedKn => _etaSpeed.average();
   double? cogDeg; // course over ground
   double? headingDeg; // compass heading
   double? depthFt;
@@ -194,8 +198,11 @@ class BoatState extends ChangeNotifier {
 
   /// Apply a nav status: the remaining waypoints plus the goal's pause state
   /// and the service's distance remaining.
-  void setNavStatus(List<NavWaypoint> wps,
-      {required bool suspended, double? distanceRemainingM}) {
+  void setNavStatus(
+    List<NavWaypoint> wps, {
+    required bool suspended,
+    double? distanceRemainingM,
+  }) {
     navWaypoints = wps;
     navSuspended = suspended;
     navDistanceRemainingM = distanceRemainingM;
@@ -204,8 +211,12 @@ class BoatState extends ChangeNotifier {
 
   /// Next/Final distance + ETA over the whole remaining route (E5), or null
   /// when there's no fix or no active nav-service route.
-  RouteStats? get routeStats =>
-      computeRouteStats(position, navWaypoints, etaSpeedKn);
+  RouteStats? get routeStats => computeRouteStats(
+        position,
+        navWaypoints,
+        etaSpeedKn,
+        minutesForNm: (nm) => etaMinutes(_etaSpeed, (v) => nm / v * 60, 0.1),
+      );
 
   // Per-component health from GetMachineStatus (K1): leaf component name →
   // short state ("unhealthy", "configuring", …). Only non-ready components
@@ -223,6 +234,7 @@ class BoatState extends ChangeNotifier {
   String? healthFor(String? componentName) => componentName == null
       ? null
       : resourceHealth[componentName.split(':').last];
+
   /// Name of the machine this state is connected to (from the picker /
   /// remembered record) — the answer to "which boat am I looking at".
   String boatName = '';
@@ -256,7 +268,7 @@ class BoatState extends ChangeNotifier {
         ? points
         : [
             for (final p in points)
-              if (p.t.isBefore(firstLive)) p
+              if (p.t.isBefore(firstLive)) p,
           ];
     if (older.isEmpty) return;
     list.insertAll(0, older);
@@ -275,7 +287,8 @@ class BoatState extends ChangeNotifier {
     var added = false;
     for (final p in points) {
       final dup = list.any(
-          (e) => (e.t.difference(p.t)).abs() < const Duration(seconds: 10));
+        (e) => (e.t.difference(p.t)).abs() < const Duration(seconds: 10),
+      );
       if (!dup) {
         list.add(p);
         added = true;
@@ -298,18 +311,19 @@ class BoatState extends ChangeNotifier {
   double? get wpDistanceNm =>
       wpDistanceM == null ? null : wpDistanceM! * 0.000539957;
 
-  // Closing velocity averaged over the last 10 s, for the route sensor's ETA —
-  // same smoothing as [etaSpeedKn].
+  // Closing-velocity history for the route sensor's ETA — same scaled-window
+  // smoothing and warm-up as the SOG-based ETAs.
   final SpeedAverager _etaClosing = SpeedAverager();
+  @visibleForTesting
+  SpeedAverager get etaClosingForTest => _etaClosing;
 
-  /// Minutes to the next waypoint at the closing velocity averaged over the
-  /// last 10 s, or null when not closing (stationary / opening) or when the
+  /// Minutes to the next waypoint at the averaged closing velocity, or null
+  /// while warming up, when not closing (stationary / opening), or when the
   /// sensor has stopped reporting a closing velocity.
   double? get wpEtaMinutes {
-    final v = wpClosingMs == null ? null : _etaClosing.average;
-    return (wpDistanceM != null && v != null && v > 0)
-        ? wpDistanceM! / v / 60
-        : null;
+    final d = wpDistanceM;
+    if (d == null || wpClosingMs == null) return null;
+    return etaMinutes(_etaClosing, (v) => d / v / 60, 0);
   }
 
   /// Wall-clock arrival time, or null when ETA is unknown.
@@ -329,8 +343,7 @@ class BoatState extends ChangeNotifier {
   }
 
   /// Full timestamped series for the detail graph.
-  List<({DateTime t, double v})> series(String key) =>
-      history[key] ?? const [];
+  List<({DateTime t, double v})> series(String key) => history[key] ?? const [];
 
   void _push(String key, double v) {
     final list = history.putIfAbsent(key, () => []);
