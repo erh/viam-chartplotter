@@ -5,6 +5,7 @@ import 'ais.dart';
 import 'chart/areas.dart';
 import 'routes/route_stats.dart';
 import 'routes/route_store.dart';
+import 'routes/speed_average.dart';
 import 'tides.dart';
 import 'track.dart';
 
@@ -55,6 +56,11 @@ class TankStatus {
 class BoatState extends ChangeNotifier {
   LatLng? position;
   double? speedKn; // SOG, from linear velocity
+  // SOG averaged over the last 10 s, for ETAs only (web parity:
+  // src/lib/speedAverage.ts). Raw SOG jitters tick to tick, which made the
+  // time-to-go and clock ETA jump every second.
+  final SpeedAverager _etaSpeed = SpeedAverager();
+  double? get etaSpeedKn => _etaSpeed.average;
   double? cogDeg; // course over ground
   double? headingDeg; // compass heading
   double? depthFt;
@@ -199,7 +205,7 @@ class BoatState extends ChangeNotifier {
   /// Next/Final distance + ETA over the whole remaining route (E5), or null
   /// when there's no fix or no active nav-service route.
   RouteStats? get routeStats =>
-      computeRouteStats(position, navWaypoints, speedKn);
+      computeRouteStats(position, navWaypoints, etaSpeedKn);
 
   // Per-component health from GetMachineStatus (K1): leaf component name →
   // short state ("unhealthy", "configuring", …). Only non-ready components
@@ -292,12 +298,19 @@ class BoatState extends ChangeNotifier {
   double? get wpDistanceNm =>
       wpDistanceM == null ? null : wpDistanceM! * 0.000539957;
 
-  /// Minutes to the next waypoint at the current closing velocity, or null when
-  /// not closing (stationary / opening). Mirrors the web app's calc.
-  double? get wpEtaMinutes =>
-      (wpDistanceM != null && wpClosingMs != null && wpClosingMs! > 0)
-          ? wpDistanceM! / wpClosingMs! / 60
-          : null;
+  // Closing velocity averaged over the last 10 s, for the route sensor's ETA —
+  // same smoothing as [etaSpeedKn].
+  final SpeedAverager _etaClosing = SpeedAverager();
+
+  /// Minutes to the next waypoint at the closing velocity averaged over the
+  /// last 10 s, or null when not closing (stationary / opening) or when the
+  /// sensor has stopped reporting a closing velocity.
+  double? get wpEtaMinutes {
+    final v = wpClosingMs == null ? null : _etaClosing.average;
+    return (wpDistanceM != null && v != null && v > 0)
+        ? wpDistanceM! / v / 60
+        : null;
+  }
 
   /// Wall-clock arrival time, or null when ETA is unknown.
   DateTime? get wpEta {
@@ -338,6 +351,7 @@ class BoatState extends ChangeNotifier {
     this.destination = destination;
     this.wpDistanceM = wpDistanceM;
     this.wpClosingMs = wpClosingMs;
+    if (wpClosingMs != null) _etaClosing.add(DateTime.now(), wpClosingMs);
     _notify();
   }
 
@@ -434,6 +448,7 @@ class BoatState extends ChangeNotifier {
     if (speedKn != null) {
       this.speedKn = speedKn;
       _push('sog', speedKn);
+      _etaSpeed.add(DateTime.now(), speedKn);
     }
     if (cogDeg != null) this.cogDeg = cogDeg;
     if (headingDeg != null) this.headingDeg = headingDeg;

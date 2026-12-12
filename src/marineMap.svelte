@@ -9,6 +9,7 @@
   import type { BoatInfo, PositionPoint, Detection, DetectionConfig } from "./lib/BoatInfo";
   import { getCountryFromMmsi, flagEmoji } from "./lib/mmsi";
   import { metresToNm } from "./lib/autoRoute";
+  import { SpeedAverager } from "./lib/speedAverage";
   import {
     searchChart,
     framingFor,
@@ -667,13 +668,25 @@
     return best.along;
   }
 
+  // ETAs use SOG averaged over the last 10 s (src/lib/speedAverage.ts), not
+  // the instantaneous reading, so time-to-go doesn't jump every tick. Each new
+  // myBoat object from the parent is one reading.
+  const etaSpeedAverager = new SpeedAverager();
+  let etaSpeedKn = $state(0);
+  $effect(() => {
+    const s = myBoat?.speed;
+    if (s == null) return;
+    etaSpeedAverager.add(Date.now(), s);
+    etaSpeedKn = etaSpeedAverager.average() ?? 0;
+  });
+
   // Derived overlay stats for the active route. Recomputes whenever the boat
   // pose or waypoint list changes.
   let routeStats = $derived.by(() => {
     if (!navWaypoints || navWaypoints.length === 0 || !myBoat) return null;
     if (!isValidCoordinate(myBoat.location[0], myBoat.location[1])) return null;
 
-    const speedKn = myBoat.speed ?? 0;
+    const speedKn = etaSpeedKn;
     const startLngLat: [number, number] = [myBoat.location[1], myBoat.location[0]];
 
     const next = navWaypoints[0];
@@ -5067,7 +5080,7 @@
             const line = geom as LineString;
             const target = line.getClosestPoint(evt.coordinate);
             const nm = distanceAlongLine(line.getCoordinates(), target) / 1852;
-            const speedKn = myBoat!.speed ?? 0;
+            const speedKn = etaSpeedKn;
             const min = speedKn > 0.1 ? (nm / speedKn) * 60 : Infinity;
             if (routeEtaTooltipElement) {
               const parts = [`${nm.toFixed(2)} nm`];
