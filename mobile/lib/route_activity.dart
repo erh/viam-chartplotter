@@ -49,7 +49,9 @@ class RouteActivityService {
         'finalDistNm': stats.finalNm,
         'finalEtaEpoch': etaEpoch(stats.finalMinutes),
         'waypointCount': stats.waypointCount,
-        'sogKn': state.speedKn ?? 0,
+        // The widget re-derives distance from the ETA × this speed, so it
+        // must be the same 10 s average the ETA was computed with.
+        'sogKn': state.etaSpeedKn ?? 0,
       };
     } else if (state.navigating && state.wpDistanceNm != null) {
       args = {

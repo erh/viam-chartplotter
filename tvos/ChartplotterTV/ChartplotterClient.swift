@@ -30,6 +30,13 @@ final class ChartplotterClient: ObservableObject {
     @Published private(set) var route: RouteInfo?
     @Published private(set) var track: [TrackPoint] = []
     @Published private(set) var lastError: String?
+    /// SOG (kn) and route closing velocity (m/s) averaged over the
+    /// last 10 s — what ETAs are timed with, so they don't jump with
+    /// every jittery reading. Raw values stay on `state` / `route`.
+    @Published private(set) var etaSogKn: Double?
+    @Published private(set) var etaClosingMS: Double?
+    private var sogAverager = SpeedAverager()
+    private var closingAverager = SpeedAverager()
     /// Consecutive /api/state polls that failed at the transport level —
     /// the server didn't answer at all. The UI treats >= 3 (~3s) as
     /// "connection lost": banner up, panels greyed, chart kept as-is.
@@ -120,6 +127,10 @@ final class ChartplotterClient: ObservableObject {
         state = nil
         route = nil
         track = []
+        sogAverager.clear()
+        closingAverager.clear()
+        etaSogKn = nil
+        etaClosingMS = nil
         lastError = nil
         consecutiveFailures = 0
         UserDefaults.standard.removeObject(forKey: Self.savedURLKey)
@@ -149,6 +160,10 @@ final class ChartplotterClient: ObservableObject {
         }
         do {
             state = try await get("api/state") as BoatState
+            if let sog = state?.sogKn {
+                sogAverager.add(sog)
+                etaSogKn = sogAverager.average
+            }
             lastError = nil
             consecutiveFailures = 0
         } catch let error as APIError {
@@ -164,6 +179,10 @@ final class ChartplotterClient: ObservableObject {
         }
         if tick % 5 == 0 {
             route = try? await get("api/route")
+            if let v = route?.closingVelocityMS {
+                closingAverager.add(v)
+                etaClosingMS = closingAverager.average
+            }
         }
         if tick % 30 == 0 {
             // Older module deployments don't have /api/track; leave the

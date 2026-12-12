@@ -65,9 +65,13 @@ struct RouteInfo: Decodable, Equatable {
         distanceToWaypointM.map { $0 / 1852.0 }
     }
 
-    /// Seconds to the active waypoint, when the boat is actually closing.
-    var etaSeconds: Double? {
-        guard let d = distanceToWaypointM, let v = closingVelocityMS, v > 0.1 else { return nil }
+    /// Seconds to the active waypoint at closing velocity `closingMS`
+    /// (the client's 10 s average of closingVelocityMS), when the boat
+    /// is actually closing.
+    func etaSeconds(closingMS: Double?) -> Double? {
+        guard let d = distanceToWaypointM, closingVelocityMS != nil,
+            let v = closingMS, v > 0.1
+        else { return nil }
         return d / v
     }
 }
@@ -81,4 +85,40 @@ func haversineNM(_ lat1: Double, _ lng1: Double, _ lat2: Double, _ lng2: Double)
         sin(dLat / 2) * sin(dLat / 2)
         + cos(lat1 * .pi / 180) * cos(lat2 * .pi / 180) * sin(dLng / 2) * sin(dLng / 2)
     return r * 2 * atan2(sqrt(a), sqrt(1 - a))
+}
+
+/// Rolling average of a speed for ETA math — a port of the web's
+/// src/lib/speedAverage.ts (keep it and mobile's speed_average.dart in
+/// sync). Raw SOG jitters a knot or two tick to tick, which made the
+/// time-to-go and clock ETA jump every second; ETAs instead use the
+/// mean of every sample from the last 10 s. The window is anchored on
+/// the newest sample, not the wall clock, so a feed that pauses keeps
+/// its last average instead of going blank.
+struct SpeedAverager {
+    static let etaWindow: TimeInterval = 10
+
+    let window: TimeInterval
+    private var samples: [(t: Date, v: Double)] = []
+
+    init(window: TimeInterval = SpeedAverager.etaWindow) {
+        self.window = window
+    }
+
+    /// Record a reading taken at `t`. Non-finite values are ignored.
+    mutating func add(_ speed: Double, at t: Date = Date()) {
+        guard speed.isFinite else { return }
+        // A clock that steps backwards would leave the window anchored
+        // in the future; start over rather than average across the jump.
+        if let last = samples.last, t < last.t { samples.removeAll() }
+        samples.append((t, speed))
+        let cutoff = t.addingTimeInterval(-window)
+        samples.removeAll { $0.t <= cutoff }
+    }
+
+    /// Mean of the samples in the window, or nil before the first one.
+    var average: Double? {
+        samples.isEmpty ? nil : samples.reduce(0.0) { $0 + $1.v } / Double(samples.count)
+    }
+
+    mutating func clear() { samples.removeAll() }
 }
