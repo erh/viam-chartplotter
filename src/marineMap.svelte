@@ -9,6 +9,7 @@
   import type { BoatInfo, PositionPoint, Detection, DetectionConfig } from "./lib/BoatInfo";
   import { getCountryFromMmsi, flagEmoji } from "./lib/mmsi";
   import { metresToNm } from "./lib/autoRoute";
+  import { tileFullyInUSWaters } from "./lib/encCoverage";
   import { SpeedAverager, etaMinutes } from "./lib/speedAverage";
   import {
     searchChart,
@@ -113,31 +114,9 @@
     });
   }
 
-  // Approximate NOAA ENC coverage (US marine waters). Used to skip the
-  // under-chart OSM fallback fetch where the chart already covers the tile —
-  // see the OSM base tileUrlFunction. Generous rectangles; tiles only partly
-  // inside (coverage edges) still load OSM, so no blank gaps at the boundary.
-  const US_ENC_COVERAGE: Array<[number, number, number, number]> = [
-    [-128, 22, -64, 50], // CONUS + Atlantic/Gulf/Pacific coasts + Great Lakes
-    [-180, 50, -128, 73], // Alaska (mainland + eastern Aleutians)
-    [172, 50, 180, 73], //   Alaska (Aleutians across the dateline)
-    [-161, 18, -154, 23], // Hawaii
-    [-68.2, 17.3, -64.2, 19.1], // Puerto Rico / USVI
-    [144, 13, 146.5, 21], // Guam / CNMI
-    [-171.5, -14.6, -168, -10.8], // American Samoa
-  ];
-  // True when the whole XYZ tile falls inside US ENC coverage (web-mercator
-  // tile → lon/lat box, fully-contained test).
-  function tileFullyInUSWaters(z: number, x: number, y: number): boolean {
-    const n = 2 ** z;
-    const lonW = (x / n) * 360 - 180;
-    const lonE = ((x + 1) / n) * 360 - 180;
-    const latN = (Math.atan(Math.sinh(Math.PI * (1 - (2 * y) / n))) * 180) / Math.PI;
-    const latS = (Math.atan(Math.sinh(Math.PI * (1 - (2 * (y + 1)) / n))) * 180) / Math.PI;
-    return US_ENC_COVERAGE.some(
-      (b) => lonW >= b[0] && lonE <= b[2] && latS >= b[1] && latN <= b[3]
-    );
-  }
+  // Where the NOAA ENC chart is known to cover a tile (US_ENC_COVERAGE /
+  // tileFullyInUSWaters live in src/lib/encCoverage.ts, with tests). Used to
+  // skip the under-chart OSM fallback fetch — see the OSM base tileUrlFunction.
 
   let boatImage = "topdown-boat.svg";
 
