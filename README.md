@@ -330,6 +330,7 @@ What each attribute turns on:
 | `base` | string | — | base to steer (becomes a dependency): an [`n2k-base`](#n2k-base) autopilot, or a base that drives the boat itself, like thrusters. Requires `movement_sensor`. |
 | `arrival_radius_m` | float | `50` | how close (metres, min 1) the boat must get to a waypoint for it to count as reached. 50 m suits a cruising boat; a small boat that should actually reach the point wants a couple of metres. The other arrival thresholds scale with it, and below 25 m the check runs every second instead of every five. |
 | `speed_knots` | float | — (turn only) | cruising speed in **knots**, up to 200 (anything faster is rejected as a typo). Set it when the base moves the boat itself: the service then drives the base along the route at this speed. Leave it out for an autopilot. Requires `base`. |
+| `hold` | bool | `false` | stay at the last waypoint instead of finishing the route there. The goal stays active on that waypoint: with `speed_knots` the base is stopped inside `arrival_radius_m` and driven back once the boat drifts twice that far; an autopilot keeps being pointed at it. Cancel the goal to end the hold. |
 
 Tracking only:
 
