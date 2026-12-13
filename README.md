@@ -406,8 +406,8 @@ second:
 
 In **drive** mode:
 
-- **Turn rate** is 1°/s for every degree the bow is off the bearing, capped at
-  20°/s. So 10° off → turn at 10°/s.
+- **Turn rate** is 0.5°/s for every degree the bow is off the bearing, capped at
+  20°/s. So 10° off → turn at 5°/s.
 - **Forward speed** is `speed_knots` when on course, and drops as the bow swings
   off (× cos of the error: 30° off → 87 %, 60° off → 50 %). With the waypoint
   more than 90° off the bow the boat turns without moving forward.
