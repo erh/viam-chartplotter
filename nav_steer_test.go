@@ -365,3 +365,78 @@ func TestApproachSpeed(t *testing.T) {
 		t.Errorf("slow cruise = %v, want 0.3", got)
 	}
 }
+
+func TestNavHoldsAtLastWaypoint(t *testing.T) {
+	// 1 degree of latitude is ~111 km; 1e-5 deg is ~1.1 m.
+	const mPerDegLat = 111195.0
+	at := navPoint{Lat: 41.0, Lng: -71.0}
+	b, calls, stops := drivenBase(t)
+	svc := &navService{
+		logger: logging.NewTestLogger(t), store: tempStore(t), ms: boat(&at), base: b, speedMPS: 1,
+		arrival: arrivalParamsFor(2), hold: true,
+	}
+	hold := navPoint{Lat: 41.001, Lng: -71.0}
+	startRoute(t, svc, navPoint{Lat: 41.0, Lng: -71.0}, hold)
+
+	// First waypoint: advances as usual and drives on toward the last.
+	tick(t, svc)
+	if g := svc.store.Goal(); g.Index != 1 || g.State != goalActive {
+		t.Fatalf("after first waypoint: %+v", g)
+	}
+	if len(*calls) != 1 || *stops != 0 {
+		t.Fatalf("driving to last waypoint: calls=%d stops=%d", len(*calls), *stops)
+	}
+
+	// On the last waypoint: the goal stays active on it and the base stops.
+	at = hold
+	tick(t, svc)
+	tick(t, svc)
+	g := svc.store.Goal()
+	if g.Index != 1 || g.State != goalActive || len(g.remaining()) != 1 {
+		t.Fatalf("hold should keep the last waypoint: %+v", g)
+	}
+	if *stops != 1 || len(*calls) != 1 {
+		t.Fatalf("inside hold radius: calls=%d stops=%d, want 1 and 1", len(*calls), *stops)
+	}
+
+	// Drift 3 m: past the 2 m radius but inside 2x -> stay stopped.
+	at = navPoint{Lat: hold.Lat + 3/mPerDegLat, Lng: hold.Lng}
+	tick(t, svc)
+	if *stops != 1 || len(*calls) != 1 {
+		t.Fatalf("3 m drift: calls=%d stops=%d", len(*calls), *stops)
+	}
+	// Drift 6 m: drive back.
+	at = navPoint{Lat: hold.Lat + 6/mPerDegLat, Lng: hold.Lng}
+	tick(t, svc)
+	if len(*calls) != 2 {
+		t.Fatalf("6 m drift should drive back: calls=%d", len(*calls))
+	}
+	if g := svc.store.Goal(); g.State != goalActive {
+		t.Fatalf("drifting off must not end the hold: %+v", g)
+	}
+	// Back inside: stop again.
+	at = hold
+	tick(t, svc)
+	if *stops != 2 {
+		t.Fatalf("back on the hold point: stops=%d, want 2", *stops)
+	}
+
+	// Cancel ends the hold.
+	if _, err := svc.Cancel(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if g := svc.store.Goal(); g.State != goalCanceled {
+		t.Fatalf("after cancel: %+v", g)
+	}
+}
+
+func TestNavWithoutHoldFinishesAtLastWaypoint(t *testing.T) {
+	at := navPoint{Lat: 41.0, Lng: -71.0}
+	svc := testNavService(t)
+	svc.ms = boat(&at)
+	startRoute(t, svc, at)
+	svc.checkArrival(context.Background())
+	if g := svc.store.Goal(); g.State != goalSucceeded {
+		t.Fatalf("no hold: last waypoint should finish the route: %+v", g)
+	}
+}

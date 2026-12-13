@@ -2,6 +2,7 @@ package vc
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"time"
 
@@ -25,6 +26,11 @@ import (
 //     heading error, capped; forward speed falls off as the error grows and is
 //     zero when the waypoint is more than 90° off the bow (turn first). It
 //     also eases off on the final approach to a waypoint (approachSpeed).
+//
+// With hold set, the last waypoint stays the goal (nav.go), so the loop keeps
+// steering for it. A driven base is stopped inside the arrival radius and
+// driven back once the boat drifts holdResumeFactor radii away; an autopilot
+// base keeps being pointed at the waypoint.
 //
 // When the goal stops being active (last waypoint reached, canceled,
 // suspended) the base is stopped once. In drive mode the base is also stopped
@@ -63,6 +69,12 @@ const (
 	// default 50 m radius the waypoint is reached long before it matters.
 	steerApproachSeconds = 2.0
 	steerMinApproachMPS  = 0.5
+
+	// holdResumeFactor: while holding at the last waypoint (config hold), a
+	// driven base stopped inside the arrival radius starts driving back only
+	// once the boat is this many radii away, so GPS jitter at the edge of the
+	// radius doesn't toggle the motors every tick.
+	holdResumeFactor = 2.0
 
 	// metersPerSecPerKnot converts the config's knots to the base API's SI.
 	metersPerSecPerKnot = 1852.0 / 3600.0
@@ -186,9 +198,13 @@ func (s *navService) steer(ctx context.Context) {
 		return
 	}
 	wp := g.remaining()[0]
+	holding := s.hold && len(g.remaining()) == 1
 
 	s.steerMu.Lock()
 	defer s.steerMu.Unlock()
+	if !holding {
+		s.holdStopped = false
+	}
 
 	// lost handles a missing fix: a driven base is stopped rather than left
 	// running on its last command; an autopilot keeps its last heading.
@@ -213,6 +229,20 @@ func (s *navService) steer(ctx context.Context) {
 
 	if s.driving() {
 		dist := haversineMeters(pt.Lat(), pt.Lng(), wp.Lat, wp.Lng)
+		if holding {
+			radius := s.arrivalThresholds().ArrivalMeters
+			if dist <= radius || (s.holdStopped && dist <= holdResumeFactor*radius) {
+				if !s.holdStopped {
+					s.holdStopped = true
+					s.stopSteeringLocked(ctx, fmt.Sprintf("holding at final waypoint, %.1f m off", dist))
+				}
+				return
+			}
+			if s.holdStopped {
+				s.holdStopped = false
+				s.logger.Infof("steering: drifted %.1f m off the hold point, driving back", dist)
+			}
+		}
 		lin, ang := velocityCommand(turn, approachSpeed(s.speedMPS, dist))
 		err = s.base.SetVelocity(ctx, r3.Vector{Y: lin}, r3.Vector{Z: ang}, nil)
 	} else {

@@ -56,12 +56,19 @@ func init() {
 // the speed, like the erh:viam-chartplotter:n2k-base autopilot. Set: the
 // service drives it along the route at that speed (knots) with
 // SetVelocity — for a base that moves the boat itself, like thrusters.
+//
+// Hold keeps the boat at the last waypoint instead of finishing the route
+// there: the goal stays active on that waypoint, so the steering loop keeps
+// bringing the boat back to it. In drive mode the base is stopped inside the
+// arrival radius and driven back once the boat drifts past holdResumeFactor×
+// the radius. Cancel the goal to end the hold.
 type NavConfig struct {
 	MovementSensor string  `json:"movement_sensor,omitempty"`
 	DataPath       string  `json:"data_path,omitempty"`
 	Base           string  `json:"base,omitempty"`
 	SpeedKnots     float64 `json:"speed_knots,omitempty"`
 	ArrivalRadiusM float64 `json:"arrival_radius_m,omitempty"`
+	Hold           bool    `json:"hold,omitempty"`
 }
 
 // Validate ensures all parts of the config are valid and returns the
@@ -203,6 +210,7 @@ func newNav(
 		store:           store,
 		arrival:         defaultArrivalParams,
 		arrivalInterval: arrivalCheckInterval,
+		hold:            cfg.Hold,
 	}
 	if cfg.ArrivalRadiusM > 0 {
 		svc.arrival = arrivalParamsFor(cfg.ArrivalRadiusM)
@@ -228,8 +236,8 @@ func newNav(
 		}
 		svc.ms = ms
 		svc.startArrivalPoller()
-		logger.Infof("nav auto-arrival enabled: arrival<%.0fm, near<%.0fm, polling every %s",
-			svc.arrival.ArrivalMeters, svc.arrival.NearMeters, svc.arrivalInterval)
+		logger.Infof("nav auto-arrival enabled: arrival<%.0fm, near<%.0fm, polling every %s, hold at last waypoint=%v",
+			svc.arrival.ArrivalMeters, svc.arrival.NearMeters, svc.arrivalInterval, svc.hold)
 		if svc.base != nil {
 			svc.startSteering()
 			if svc.speedMPS > 0 {
@@ -265,11 +273,19 @@ type navService struct {
 	// speedMPS (config speed_knots, converted) > 0 drives the base with
 	// SetVelocity; 0 only turns it (Spin).
 	speedMPS float64
+	// hold (config hold) keeps the goal on its last waypoint instead of
+	// finishing it, so the boat stays there.
+	hold bool
+	// holdLoggedKey is the final waypoint the arrival poller last logged
+	// "holding" for, so it logs once per hold. Arrival-poller goroutine only.
+	holdLoggedKey string
 	// steerMu guards steerHeading, the bearing last steered for (nil when
-	// not steering), and lastSteerLog.
+	// not steering), lastSteerLog, and holdStopped (the base is stopped
+	// inside the hold radius).
 	steerMu      sync.Mutex
 	steerHeading *float64
 	lastSteerLog time.Time
+	holdStopped  bool
 	// Cancellation for the steering loop, if started.
 	steerCancel context.CancelFunc
 	steerDone   chan struct{}
@@ -569,6 +585,16 @@ func (s *navService) checkArrival(ctx context.Context) error {
 	if !decision.Arrived {
 		return nil
 	}
+	if s.hold && len(wps) == 1 {
+		// Hold: the last waypoint stays the goal, so steering keeps the boat
+		// on it. The route only ends when the goal is canceled.
+		if key := waypointKey(waypoint); s.holdLoggedKey != key {
+			s.holdLoggedKey = key
+			s.logger.Infof("arrived at final waypoint %d of %d (%.0f m, %s); holding there until the goal is canceled",
+				g.Index+1, len(g.Waypoints), decision.DistanceToWaypoint, decision.Reason)
+		}
+		return nil
+	}
 	applied, err := s.advanceGoal(g.StartedAt, g.Index, 1)
 	if err != nil {
 		s.logger.Warnw("arrival poller: advancing goal failed", "err", err, "index", g.Index)
@@ -677,6 +703,7 @@ func (s *navService) doArrivalStatus(ctx context.Context) (map[string]interface{
 		"steering_speed_knots": s.speedMPS / metersPerSecPerKnot,
 		"arrival_distance_m":   s.arrivalThresholds().ArrivalMeters,
 		"near_waypoint_m":      s.arrivalThresholds().NearMeters,
+		"hold":                 s.hold,
 		"check_interval":       s.arrivalPollInterval().String(),
 	}
 	if s.ms == nil {
