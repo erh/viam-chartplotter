@@ -48,8 +48,10 @@ const (
 	steerSpinDegsPerSec = 5.0
 
 	// steerTurnGain is the drive-mode turn rate per degree of heading error
-	// (deg/s per deg): 10° off -> 10°/s.
-	steerTurnGain = 1.0
+	// (deg/s per deg): 10° off -> 5°/s. At 1.0 the loop, which only runs once
+	// a second and sits on top of the base's own turn-rate loop, overshot and
+	// hunted across the course line on a small, quick-turning boat.
+	steerTurnGain = 0.5
 	// steerMaxTurnDegsPerSec caps the drive-mode turn rate.
 	steerMaxTurnDegsPerSec = 20.0
 
