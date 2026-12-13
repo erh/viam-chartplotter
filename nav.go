@@ -44,6 +44,13 @@ func init() {
 // MovementSensor, and also enables the send_waypoints DoCommand, which hands
 // the active route to the base.
 //
+// ArrivalRadiusM is how close (metres) the boat must get to a waypoint for it
+// to count as reached. Unset: 50 m, right for a cruising boat. A small boat
+// that should actually get to the point wants a couple of metres. The other
+// arrival thresholds (the "near" zone, overshoot distances) scale with it,
+// and a radius under fastArrivalRadiusMeters is checked every second
+// instead of every five, so the boat can't cross it between checks.
+//
 // SpeedKnots picks how the base is steered. Unset (0): the service only turns
 // it, with Spin — for a base that holds a heading while something else sets
 // the speed, like the erh:viam-chartplotter:n2k-base autopilot. Set: the
@@ -54,6 +61,7 @@ type NavConfig struct {
 	DataPath       string  `json:"data_path,omitempty"`
 	Base           string  `json:"base,omitempty"`
 	SpeedKnots     float64 `json:"speed_knots,omitempty"`
+	ArrivalRadiusM float64 `json:"arrival_radius_m,omitempty"`
 }
 
 // Validate ensures all parts of the config are valid and returns the
@@ -78,7 +86,32 @@ func (cfg *NavConfig) Validate(path string) ([]string, []string, error) {
 	if cfg.SpeedKnots > 0 && cfg.Base == "" {
 		return nil, nil, errors.Errorf("%s: speed_knots requires base", path)
 	}
+	if cfg.ArrivalRadiusM < 0 || math.IsNaN(cfg.ArrivalRadiusM) || math.IsInf(cfg.ArrivalRadiusM, 0) {
+		return nil, nil, errors.Errorf("%s: arrival_radius_m must be a positive number of metres", path)
+	}
+	if cfg.ArrivalRadiusM > 0 && cfg.ArrivalRadiusM < minArrivalRadiusMeters {
+		return nil, nil, errors.Errorf("%s: arrival_radius_m %v is tighter than a GPS fix can resolve (min %v)",
+			path, cfg.ArrivalRadiusM, minArrivalRadiusMeters)
+	}
 	return deps, nil, nil
+}
+
+// minArrivalRadiusMeters: a tighter radius than this is inside ordinary GPS
+// noise, so the boat would hunt around the waypoint without ever arriving.
+const minArrivalRadiusMeters = 1.0
+
+// fastArrivalRadiusMeters: below this arrival radius the poller checks every
+// fastArrivalCheckInterval, since at a few knots a boat covers more than a
+// small radius in arrivalCheckInterval.
+const fastArrivalRadiusMeters = 25.0
+const fastArrivalCheckInterval = time.Second
+
+// arrivalIntervalFor is the poll cadence for an arrival radius.
+func arrivalIntervalFor(radiusMeters float64) time.Duration {
+	if radiusMeters < fastArrivalRadiusMeters {
+		return fastArrivalCheckInterval
+	}
+	return arrivalCheckInterval
 }
 
 // arrivalCheckInterval is how often the background poller re-checks
@@ -165,9 +198,15 @@ func newNav(
 	}
 
 	svc := &navService{
-		name:   conf.ResourceName(),
-		logger: logger,
-		store:  store,
+		name:            conf.ResourceName(),
+		logger:          logger,
+		store:           store,
+		arrival:         defaultArrivalParams,
+		arrivalInterval: arrivalCheckInterval,
+	}
+	if cfg.ArrivalRadiusM > 0 {
+		svc.arrival = arrivalParamsFor(cfg.ArrivalRadiusM)
+		svc.arrivalInterval = arrivalIntervalFor(cfg.ArrivalRadiusM)
 	}
 	logger.Infof("nav state persisted at %s", dataPath)
 
@@ -190,7 +229,7 @@ func newNav(
 		svc.ms = ms
 		svc.startArrivalPoller()
 		logger.Infof("nav auto-arrival enabled: arrival<%.0fm, near<%.0fm, polling every %s",
-			arrivalDistanceMeters, nearWaypointMeters, arrivalCheckInterval)
+			svc.arrival.ArrivalMeters, svc.arrival.NearMeters, svc.arrivalInterval)
 		if svc.base != nil {
 			svc.startSteering()
 			if svc.speedMPS > 0 {
@@ -242,8 +281,12 @@ type navService struct {
 	// Rolling approach memory for the current waypoint and the one
 	// following it. Read/written only from the arrival poller goroutine
 	// (arrival_status reads it racily, for diagnostics only).
-	arrivalState   ArrivalState
-	lastArrivalLog time.Time
+	arrivalState ArrivalState
+	// arrival and arrivalInterval come from arrival_radius_m; zero values
+	// mean the defaults (see arrivalThresholds / arrivalPollInterval).
+	arrival         arrivalParams
+	arrivalInterval time.Duration
+	lastArrivalLog  time.Time
 	// Rolling confirmation memory for mid-route rejoin detection
 	// (rejoin.go). Same single-goroutine discipline as arrivalState.
 	rejoinState RejoinState
@@ -300,13 +343,30 @@ func (s *navService) maybeArrivalInfoEvery(interval time.Duration, msg string, k
 // startArrivalPoller launches a background goroutine that periodically
 // checks the boat's distance to the current goal waypoint and advances the
 // goal once arrival is detected.
+// arrivalThresholds is the service's arrival distances, defaulting when the
+// service was built without them.
+func (s *navService) arrivalThresholds() arrivalParams {
+	if s.arrival.ArrivalMeters <= 0 {
+		return defaultArrivalParams
+	}
+	return s.arrival
+}
+
+func (s *navService) arrivalPollInterval() time.Duration {
+	if s.arrivalInterval <= 0 {
+		return arrivalCheckInterval
+	}
+	return s.arrivalInterval
+}
+
 func (s *navService) startArrivalPoller() {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.arrivalCancel = cancel
 	s.arrivalDone = make(chan struct{})
+	interval := s.arrivalPollInterval()
 	go func() {
 		defer close(s.arrivalDone)
-		ticker := time.NewTicker(arrivalCheckInterval)
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		// Heartbeat so an operator can confirm the poller is alive even when
 		// far from any waypoint (where the per-tick proximity log stays
@@ -322,7 +382,7 @@ func (s *navService) startArrivalPoller() {
 		tick := func() {
 			if err := s.checkArrival(ctx); err != nil {
 				if backoff == 0 {
-					backoff = arrivalCheckInterval
+					backoff = interval
 				}
 				backoff *= 2
 				if backoff > arrivalMaxBackoff {
@@ -335,7 +395,7 @@ func (s *navService) startArrivalPoller() {
 			}
 			if backoff != 0 {
 				backoff = 0
-				ticker.Reset(arrivalCheckInterval)
+				ticker.Reset(interval)
 			}
 		}
 		tick()
@@ -347,9 +407,9 @@ func (s *navService) startArrivalPoller() {
 				tick()
 			case <-heartbeat.C:
 				s.logger.Infow("arrival poller: alive",
-					"interval", arrivalCheckInterval.String(),
-					"arrival_m", arrivalDistanceMeters,
-					"near_m", nearWaypointMeters,
+					"interval", interval.String(),
+					"arrival_m", s.arrivalThresholds().ArrivalMeters,
+					"near_m", s.arrivalThresholds().NearMeters,
 					"rejoin_leg", s.rejoinState.LegStartID,
 					"rejoin_ticks", s.rejoinState.Ticks,
 				)
@@ -479,7 +539,7 @@ func (s *navService) checkArrival(ctx context.Context) error {
 	}
 
 	prevState := s.arrivalState
-	decision := decideArrival(in, prevState)
+	decision := decideArrivalWith(in, prevState, s.arrivalThresholds())
 	s.arrivalState = decision.NewState
 
 	// Emit a single JSON line so a user can copy it into a fixture
@@ -615,9 +675,9 @@ func (s *navService) doArrivalStatus(ctx context.Context) (map[string]interface{
 		"auto_arrival_enabled": s.ms != nil && s.arrivalCancel != nil,
 		"steering_enabled":     s.base != nil,
 		"steering_speed_knots": s.speedMPS / metersPerSecPerKnot,
-		"arrival_distance_m":   arrivalDistanceMeters,
-		"near_waypoint_m":      nearWaypointMeters,
-		"check_interval":       arrivalCheckInterval.String(),
+		"arrival_distance_m":   s.arrivalThresholds().ArrivalMeters,
+		"near_waypoint_m":      s.arrivalThresholds().NearMeters,
+		"check_interval":       s.arrivalPollInterval().String(),
 	}
 	if s.ms == nil {
 		out["note"] = "no movement_sensor configured"

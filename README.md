@@ -328,6 +328,7 @@ What each attribute turns on:
 | `movement_sensor` | string | — | movement sensor giving the boat's position (becomes a dependency). Needed for auto-arrival and steering. |
 | `data_path` | string | OS cache dir | file that persists saved locations and the latest goal across restarts (an old waypoint-list file is migrated to a route goal) |
 | `base` | string | — | base to steer (becomes a dependency): an [`n2k-base`](#n2k-base) autopilot, or a base that drives the boat itself, like thrusters. Requires `movement_sensor`. |
+| `arrival_radius_m` | float | `50` | how close (metres, min 1) the boat must get to a waypoint for it to count as reached. 50 m suits a cruising boat; a small boat that should actually reach the point wants a couple of metres. The other arrival thresholds scale with it, and below 25 m the check runs every second instead of every five. |
 | `speed_knots` | float | — (turn only) | cruising speed in **knots**, up to 200 (anything faster is rejected as a typo). Set it when the base moves the boat itself: the service then drives the base along the route at this speed. Leave it out for an autopilot. Requires `base`. |
 
 Tracking only:

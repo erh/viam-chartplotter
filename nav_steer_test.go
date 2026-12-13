@@ -334,3 +334,34 @@ func TestNavConfigBaseRequiresMovementSensor(t *testing.T) {
 		t.Fatalf("deps=%v err=%v", deps, err)
 	}
 }
+
+func TestNavConfigArrivalRadius(t *testing.T) {
+	for _, m := range []float64{0, 1, 2, 50, 500} {
+		if _, _, err := (&NavConfig{MovementSensor: "gps", ArrivalRadiusM: m}).Validate("nav"); err != nil {
+			t.Errorf("arrival_radius_m %v should be valid: %v", m, err)
+		}
+	}
+	for _, m := range []float64{-1, 0.5, math.NaN()} {
+		if _, _, err := (&NavConfig{MovementSensor: "gps", ArrivalRadiusM: m}).Validate("nav"); err == nil {
+			t.Errorf("arrival_radius_m %v should be rejected", m)
+		}
+	}
+}
+
+func TestApproachSpeed(t *testing.T) {
+	// Far out: cruising speed.
+	if got := approachSpeed(2.5, 100); got != 2.5 {
+		t.Errorf("far from the waypoint = %v, want cruise 2.5", got)
+	}
+	// 3 m out: eased to distance / steerApproachSeconds.
+	if got := approachSpeed(2.5, 3); got != 1.5 {
+		t.Errorf("3 m out = %v, want 1.5", got)
+	}
+	// Never below the floor, and never above a slow cruise.
+	if got := approachSpeed(2.5, 0.2); got != steerMinApproachMPS {
+		t.Errorf("on top of the waypoint = %v, want the floor", got)
+	}
+	if got := approachSpeed(0.3, 0.2); got != 0.3 {
+		t.Errorf("slow cruise = %v, want 0.3", got)
+	}
+}

@@ -23,7 +23,8 @@ import (
 //   - Drive (speed_knots set): SetVelocity(forward, turn rate). For a base that
 //     moves the boat itself (thrusters). The turn rate is proportional to the
 //     heading error, capped; forward speed falls off as the error grows and is
-//     zero when the waypoint is more than 90° off the bow (turn first).
+//     zero when the waypoint is more than 90° off the bow (turn first). It
+//     also eases off on the final approach to a waypoint (approachSpeed).
 //
 // When the goal stops being active (last waypoint reached, canceled,
 // suspended) the base is stopped once. In drive mode the base is also stopped
@@ -52,6 +53,15 @@ const (
 	// steerMaxTurnDegsPerSec caps the drive-mode turn rate.
 	steerMaxTurnDegsPerSec = 20.0
 
+	// steerApproachSeconds and steerMinApproachMPS slow a driven base as it
+	// closes on a waypoint: forward speed is capped at distance /
+	// steerApproachSeconds, but never below steerMinApproachMPS. The cap only
+	// bites within a few boat-seconds of the waypoint, so a small arrival
+	// radius is entered rather than shot through between ticks; with the
+	// default 50 m radius the waypoint is reached long before it matters.
+	steerApproachSeconds = 2.0
+	steerMinApproachMPS  = 0.5
+
 	// metersPerSecPerKnot converts the config's knots to the base API's SI.
 	metersPerSecPerKnot = 1852.0 / 3600.0
 	// maxSpeedKnots: no boat goes faster (the water speed record is ~276 kn);
@@ -69,6 +79,13 @@ func velocityCommand(turnDeg, speedMPS float64) (linearMmPerSec, angularDegsPerS
 		linearMmPerSec = speedMPS * 1000 * math.Cos(turnDeg*math.Pi/180)
 	}
 	return linearMmPerSec, angularDegsPerSec
+}
+
+// approachSpeed is the drive-mode forward speed at distanceMeters from the
+// next waypoint: the cruising speed, eased off on the final approach.
+func approachSpeed(cruiseMPS, distanceMeters float64) float64 {
+	limit := math.Max(steerMinApproachMPS, distanceMeters/steerApproachSeconds)
+	return math.Min(cruiseMPS, limit)
 }
 
 // bearingDegrees is the initial great-circle bearing from a to b, degrees
@@ -193,7 +210,8 @@ func (s *navService) steer(ctx context.Context) {
 	turn := turnDegrees(cur, h)
 
 	if s.driving() {
-		lin, ang := velocityCommand(turn, s.speedMPS)
+		dist := haversineMeters(pt.Lat(), pt.Lng(), wp.Lat, wp.Lng)
+		lin, ang := velocityCommand(turn, approachSpeed(s.speedMPS, dist))
 		err = s.base.SetVelocity(ctx, r3.Vector{Y: lin}, r3.Vector{Z: ang}, nil)
 	} else {
 		err = s.base.Spin(ctx, turn, steerSpinDegsPerSec, nil)
