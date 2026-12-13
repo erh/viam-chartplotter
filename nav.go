@@ -62,6 +62,12 @@ func init() {
 // bringing the boat back to it. In drive mode the base is stopped inside the
 // arrival radius and driven back once the boat drifts past holdResumeFactor×
 // the radius. Cancel the goal to end the hold.
+//
+// HoldCoastS is how long (seconds) the boat keeps gliding after the motors
+// cut, as a time constant: coasting distance ≈ closing speed × HoldCoastS.
+// While holding, the base is stopped once that predicted glide would carry
+// the boat into the arrival radius, rather than once it's already there.
+// Unset: defaultHoldCoastS (measured on bathy1). Requires hold.
 type NavConfig struct {
 	MovementSensor string  `json:"movement_sensor,omitempty"`
 	DataPath       string  `json:"data_path,omitempty"`
@@ -69,6 +75,7 @@ type NavConfig struct {
 	SpeedKnots     float64 `json:"speed_knots,omitempty"`
 	ArrivalRadiusM float64 `json:"arrival_radius_m,omitempty"`
 	Hold           bool    `json:"hold,omitempty"`
+	HoldCoastS     float64 `json:"hold_coast_s,omitempty"`
 }
 
 // Validate ensures all parts of the config are valid and returns the
@@ -99,6 +106,15 @@ func (cfg *NavConfig) Validate(path string) ([]string, []string, error) {
 	if cfg.ArrivalRadiusM > 0 && cfg.ArrivalRadiusM < minArrivalRadiusMeters {
 		return nil, nil, errors.Errorf("%s: arrival_radius_m %v is tighter than a GPS fix can resolve (min %v)",
 			path, cfg.ArrivalRadiusM, minArrivalRadiusMeters)
+	}
+	if cfg.HoldCoastS < 0 || math.IsNaN(cfg.HoldCoastS) || math.IsInf(cfg.HoldCoastS, 0) {
+		return nil, nil, errors.Errorf("%s: hold_coast_s must be a positive number of seconds", path)
+	}
+	if cfg.HoldCoastS > maxHoldCoastS {
+		return nil, nil, errors.Errorf("%s: hold_coast_s %v is too long (max %v)", path, cfg.HoldCoastS, maxHoldCoastS)
+	}
+	if cfg.HoldCoastS > 0 && !cfg.Hold {
+		return nil, nil, errors.Errorf("%s: hold_coast_s requires hold", path)
 	}
 	return deps, nil, nil
 }
@@ -211,6 +227,7 @@ func newNav(
 		arrival:         defaultArrivalParams,
 		arrivalInterval: arrivalCheckInterval,
 		hold:            cfg.Hold,
+		holdCoastS:      cfg.HoldCoastS,
 	}
 	if cfg.ArrivalRadiusM > 0 {
 		svc.arrival = arrivalParamsFor(cfg.ArrivalRadiusM)
@@ -276,16 +293,23 @@ type navService struct {
 	// hold (config hold) keeps the goal on its last waypoint instead of
 	// finishing it, so the boat stays there.
 	hold bool
+	// holdCoastS (config hold_coast_s) is the glide time constant used to
+	// cut the motors early while holding; 0 means defaultHoldCoastS.
+	holdCoastS float64
 	// holdLoggedKey is the final waypoint the arrival poller last logged
 	// "holding" for, so it logs once per hold. Arrival-poller goroutine only.
 	holdLoggedKey string
 	// steerMu guards steerHeading, the bearing last steered for (nil when
-	// not steering), lastSteerLog, and holdStopped (the base is stopped
-	// inside the hold radius).
+	// not steering), lastSteerLog, holdStopped (the base is stopped while
+	// holding), and the last distance to the hold point and when it was
+	// read (holdPrevDist/holdPrevAt), and the closing speed from them.
 	steerMu      sync.Mutex
 	steerHeading *float64
 	lastSteerLog time.Time
 	holdStopped  bool
+	holdPrevDist float64
+	holdPrevAt   time.Time
+	holdClosing  float64
 	// Cancellation for the steering loop, if started.
 	steerCancel context.CancelFunc
 	steerDone   chan struct{}
@@ -704,6 +728,7 @@ func (s *navService) doArrivalStatus(ctx context.Context) (map[string]interface{
 		"arrival_distance_m":   s.arrivalThresholds().ArrivalMeters,
 		"near_waypoint_m":      s.arrivalThresholds().NearMeters,
 		"hold":                 s.hold,
+		"hold_coast_s":         s.holdCoastSeconds(),
 		"check_interval":       s.arrivalPollInterval().String(),
 	}
 	if s.ms == nil {

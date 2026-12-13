@@ -32,6 +32,10 @@ import (
 // driven back once the boat drifts holdResumeFactor radii away; an autopilot
 // base keeps being pointed at the waypoint.
 //
+// The motors are cut early, once the boat's predicted glide (closing speed ×
+// hold_coast_s) would carry it into the radius, and stay off until that
+// glide is spent and the boat sits holdResumeFactor radii out (holdStop).
+//
 // When the goal stops being active (last waypoint reached, canceled,
 // suspended) the base is stopped once. In drive mode the base is also stopped
 // when position or heading can't be read, so it never runs blind on a stale
@@ -75,6 +79,19 @@ const (
 	// once the boat is this many radii away, so GPS jitter at the edge of the
 	// radius doesn't toggle the motors every tick.
 	holdResumeFactor = 2.0
+	// defaultHoldCoastS is the glide time constant when hold_coast_s is
+	// unset. Measured on bathy1 (2026-12-13): cut at ~1.3 m/s, it glided
+	// about 5-6 m, slowing ~20% a second.
+	defaultHoldCoastS = 4.0
+	// maxHoldCoastS caps hold_coast_s; longer is a unit mix-up.
+	maxHoldCoastS = 60.0
+	// holdClosingMaxGap: a closing speed is only computed from two distance
+	// readings at most this far apart, so a stale reading (after a pause in
+	// steering) can't produce a bogus speed.
+	holdClosingMaxGap = 5 * time.Second
+	// holdClosingMinGap: readings closer together than this are too short a
+	// baseline for a speed (GPS jitter would dominate); the last speed stands.
+	holdClosingMinGap = 500 * time.Millisecond
 
 	// metersPerSecPerKnot converts the config's knots to the base API's SI.
 	metersPerSecPerKnot = 1852.0 / 3600.0
@@ -93,6 +110,31 @@ func velocityCommand(turnDeg, speedMPS float64) (linearMmPerSec, angularDegsPerS
 		linearMmPerSec = speedMPS * 1000 * math.Cos(turnDeg*math.Pi/180)
 	}
 	return linearMmPerSec, angularDegsPerSec
+}
+
+// holdStop decides, while holding at the last waypoint, whether a driven
+// base should be stopped. dist is metres to the hold point, closingMPS how
+// fast that distance is shrinking (negative = opening), coastS the glide time
+// constant, and stopped whether the base is already stopped for the hold.
+//
+// The boat glides about closingMPS×coastS after the motors cut, so it stops
+// once that glide would end inside the radius. Once stopped it stays stopped
+// while the glide would end within holdResumeFactor radii, so it neither
+// restarts mid-glide after an early cut nor toggles on GPS jitter.
+func holdStop(dist, closingMPS, radius, coastS float64, stopped bool) bool {
+	coast := math.Max(0, closingMPS) * coastS
+	if stopped {
+		return dist-coast <= holdResumeFactor*radius
+	}
+	return dist-coast <= radius
+}
+
+// holdCoastSeconds is the configured glide time constant, or the default.
+func (s *navService) holdCoastSeconds() float64 {
+	if s.holdCoastS > 0 {
+		return s.holdCoastS
+	}
+	return defaultHoldCoastS
 }
 
 // approachSpeed is the drive-mode forward speed at distanceMeters from the
@@ -204,6 +246,8 @@ func (s *navService) steer(ctx context.Context) {
 	defer s.steerMu.Unlock()
 	if !holding {
 		s.holdStopped = false
+		s.holdPrevAt = time.Time{}
+		s.holdClosing = 0
 	}
 
 	// lost handles a missing fix: a driven base is stopped rather than left
@@ -230,11 +274,21 @@ func (s *navService) steer(ctx context.Context) {
 	if s.driving() {
 		dist := haversineMeters(pt.Lat(), pt.Lng(), wp.Lat, wp.Lng)
 		if holding {
-			radius := s.arrivalThresholds().ArrivalMeters
-			if dist <= radius || (s.holdStopped && dist <= holdResumeFactor*radius) {
+			now := time.Now()
+			gap := now.Sub(s.holdPrevAt)
+			switch {
+			case s.holdPrevAt.IsZero() || gap > holdClosingMaxGap:
+				s.holdClosing = 0
+				s.holdPrevDist, s.holdPrevAt = dist, now
+			case gap >= holdClosingMinGap:
+				s.holdClosing = (s.holdPrevDist - dist) / gap.Seconds()
+				s.holdPrevDist, s.holdPrevAt = dist, now
+			}
+			closing := s.holdClosing
+			if holdStop(dist, closing, s.arrivalThresholds().ArrivalMeters, s.holdCoastSeconds(), s.holdStopped) {
 				if !s.holdStopped {
 					s.holdStopped = true
-					s.stopSteeringLocked(ctx, fmt.Sprintf("holding at final waypoint, %.1f m off", dist))
+					s.stopSteeringLocked(ctx, fmt.Sprintf("holding at final waypoint, %.1f m off, closing at %.1f m/s", dist, closing))
 				}
 				return
 			}
