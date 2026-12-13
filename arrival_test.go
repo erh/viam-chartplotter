@@ -103,3 +103,73 @@ func TestArrivalSanity(t *testing.T) {
 		}
 	})
 }
+
+// TestArrivalRadiusScales covers arrival_radius_m: a small radius must not
+// fire where the default does, and its pass-by rules work at its own scale.
+func TestArrivalRadiusScales(t *testing.T) {
+	const mPerDegLat = 111195.0
+	north := func(m float64) float64 { return 40.7 + m/mPerDegLat }
+	small := arrivalParamsFor(2)
+
+	if got := arrivalParamsFor(arrivalDistanceMeters); got != defaultArrivalParams {
+		t.Fatalf("default radius should give the default thresholds, got %+v", got)
+	}
+	if small.NearMeters != 20 || small.FollowingClosingMeters != 2 {
+		t.Fatalf("thresholds should scale with the radius, got %+v", small)
+	}
+
+	wp := ArrivalInput{WaypointID: "wp1", WaypointLat: north(0), WaypointLng: -74}
+
+	// 10 m short: arrived at the default 50 m, not at 2 m.
+	in := wp
+	in.BoatLat, in.BoatLng = north(-10), -74
+	if !decideArrival(in, ArrivalState{}).Arrived {
+		t.Fatal("default radius should arrive 10 m out")
+	}
+	d := decideArrivalWith(in, ArrivalState{}, small)
+	if d.Arrived {
+		t.Fatalf("2 m radius should not arrive 10 m out: %+v", d)
+	}
+
+	// 1.5 m short: inside the 2 m radius.
+	in.BoatLat = north(-1.5)
+	d = decideArrivalWith(in, d.NewState, small)
+	if !d.Arrived || d.Reason != "inside arrival distance" {
+		t.Fatalf("expected arrival inside 2 m, got %+v", d)
+	}
+
+	// Last waypoint, passed 3 m abeam and now 9 m beyond: overshot.
+	st := ArrivalState{WaypointID: "wp1", MinDistanceToWaypoint: 3}
+	in.BoatLat = north(9)
+	d = decideArrivalWith(in, st, small)
+	if !d.Arrived || d.Reason != "overshot last waypoint" {
+		t.Fatalf("expected overshoot of the last waypoint, got %+v", d)
+	}
+
+	// With a following waypoint 40 m on: the boat came within 3 m, is now
+	// 6 m past and closing on the next one. That rounds the mark.
+	in = wp
+	in.HasFollowing = true
+	in.FollowingWaypointID = "wp2"
+	in.FollowingWaypointLat, in.FollowingWaypointLng = north(40), -74
+	in.BoatLat, in.BoatLng = north(6), -74
+	st = ArrivalState{
+		WaypointID: "wp1", FollowingWaypointID: "wp2",
+		MinDistanceToWaypoint:          3,
+		MinDistanceToFollowingWaypoint: 40,
+		MaxDistanceToFollowingWaypoint: 50,
+	}
+	d = decideArrivalWith(in, st, small)
+	if !d.Arrived {
+		t.Fatalf("expected the mark to count as rounded, got %+v", d)
+	}
+}
+
+func TestArrivalIntervalFor(t *testing.T) {
+	if got := arrivalIntervalFor(2); got != fastArrivalCheckInterval {
+		t.Errorf("a 2 m radius should poll fast, got %s", got)
+	}
+	if got := arrivalIntervalFor(arrivalDistanceMeters); got != arrivalCheckInterval {
+		t.Errorf("the default radius should keep the normal cadence, got %s", got)
+	}
+}

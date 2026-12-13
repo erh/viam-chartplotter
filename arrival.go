@@ -74,12 +74,44 @@ type ArrivalLogPayload struct {
 //
 // The function does no I/O and no logging — call sites do those. Three
 // rules can fire arrival:
-//   - distanceToWaypoint < arrivalDistanceMeters (50 m): "we're there".
+//   - distanceToWaypoint < the arrival radius (50 m by default): "we're there".
 //   - With a following waypoint: bypass / far-overshoot rules detect
 //     "rounded the corner without entering the arrival radius".
 //   - Last waypoint (no following): fallback overshoot — we got close,
 //     then moved well past.
 func decideArrival(in ArrivalInput, prev ArrivalState) ArrivalDecision {
+	return decideArrivalWith(in, prev, defaultArrivalParams)
+}
+
+// arrivalParams are the distances the arrival rules work with. They all
+// scale with the arrival radius, so a small boat that has to reach a
+// waypoint to within a couple of metres also gets a "near" zone and
+// overshoot thresholds sized for its short legs.
+type arrivalParams struct {
+	ArrivalMeters           float64
+	NearMeters              float64
+	LastPassMinMeters       float64
+	FollowingApproachMeters float64
+	FollowingClosingMeters  float64
+}
+
+var defaultArrivalParams = arrivalParamsFor(arrivalDistanceMeters)
+
+// arrivalParamsFor scales the default thresholds to an arrival radius.
+// A radius of arrivalDistanceMeters gives exactly the defaults.
+func arrivalParamsFor(radiusMeters float64) arrivalParams {
+	k := radiusMeters / arrivalDistanceMeters
+	return arrivalParams{
+		ArrivalMeters:           radiusMeters,
+		NearMeters:              nearWaypointMeters * k,
+		LastPassMinMeters:       lastWaypointPassMinDistanceMeters * k,
+		FollowingApproachMeters: followingWaypointApproachMeters * k,
+		FollowingClosingMeters:  followingClosingMarginMeters * k,
+	}
+}
+
+// decideArrivalWith is decideArrival with explicit thresholds.
+func decideArrivalWith(in ArrivalInput, prev ArrivalState, p arrivalParams) ArrivalDecision {
 	distanceToWaypoint := haversineMeters(
 		in.BoatLat, in.BoatLng,
 		in.WaypointLat, in.WaypointLng,
@@ -126,18 +158,18 @@ func decideArrival(in ArrivalInput, prev ArrivalState) ArrivalDecision {
 	arrived := false
 	reason := ""
 	switch {
-	case distanceToWaypoint < arrivalDistanceMeters:
+	case distanceToWaypoint < p.ArrivalMeters:
 		arrived = true
 		reason = "inside arrival distance"
 	case distanceToFollowing >= 0:
 		switch {
-		case distanceToWaypoint < nearWaypointMeters &&
+		case distanceToWaypoint < p.NearMeters &&
 			distanceToWaypoint > state.MinDistanceToWaypoint &&
-			distanceToFollowing+followingClosingMarginMeters < prevMinFollowing:
+			distanceToFollowing+p.FollowingClosingMeters < prevMinFollowing:
 			arrived = true
 			reason = "passed (moved away from current + new min to following)"
 		case distanceToWaypoint > state.MinDistanceToWaypoint*lastWaypointPassFactor &&
-			distanceToFollowing+followingWaypointApproachMeters < state.MaxDistanceToFollowingWaypoint:
+			distanceToFollowing+p.FollowingApproachMeters < state.MaxDistanceToFollowingWaypoint:
 			arrived = true
 			reason = "passed (far overshoot + closed on following)"
 		}
@@ -145,9 +177,9 @@ func decideArrival(in ArrivalInput, prev ArrivalState) ArrivalDecision {
 		// Last waypoint: no following to compare to. Fall back to
 		// overshoot detection.
 		minD := state.MinDistanceToWaypoint
-		if minD <= lastWaypointPassMinDistanceMeters &&
+		if minD <= p.LastPassMinMeters &&
 			distanceToWaypoint >= minD*lastWaypointPassFactor &&
-			distanceToWaypoint > arrivalDistanceMeters {
+			distanceToWaypoint > p.ArrivalMeters {
 			arrived = true
 			reason = "overshot last waypoint"
 		}
