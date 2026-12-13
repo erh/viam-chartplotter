@@ -240,6 +240,9 @@
   });
   let boatsExpanded = $state(false);
   let routesExpanded = $state(false);
+  // Base steering card (baseOverlay). It sits where the routes panel does, so
+  // opening one closes the other.
+  let baseExpanded = $state(false);
   let mapLoaded = $state(false);
   let currentDetections = $state<Detection[] | undefined>(undefined);
   let boatSearchTerm = $state("");
@@ -817,6 +820,7 @@
     onReady,
     boatDetailSlot,
     leftOverlay,
+    baseOverlay,
     fitBoundsPadding,
     onBoatPopupOpen,
     detectionConfig,
@@ -940,6 +944,10 @@
     /** Optional content rendered as a panel overlaying the LEFT side of the
      *  map (e.g. the routes panel), just right of the toolbar. */
     leftOverlay?: () => any;
+    /** Optional base steering card. When given, a steering-wheel button
+     *  appears under the chart-search button and opens it in the same spot
+     *  as leftOverlay. App.svelte passes it only when the machine has a base. */
+    baseOverlay?: (close: () => void) => any;
     fitBoundsPadding?: number | { top?: number; right?: number; bottom?: number; left?: number };
     onBoatPopupOpen?: (boatPartId?: string) => void;
     detectionConfig?: DetectionConfig;
@@ -6517,6 +6525,10 @@
     <div class="left-overlay">{@render leftOverlay()}</div>
   {/if}
 
+  {#if baseOverlay && baseExpanded}
+    <div class="left-overlay base-overlay">{@render baseOverlay(() => (baseExpanded = false))}</div>
+  {/if}
+
   <!-- Left-side toolbar: every map control stacks here under the OL
        zoom +/- buttons so the toolbar reads top-to-bottom in one place
        instead of being scattered across the corners. Buttons are flex
@@ -6546,6 +6558,36 @@
         <path d="m21 21-4.3-4.3" />
       </svg>
     </button>
+    {#if baseOverlay}
+      <button
+        class="layers-toggle"
+        class:active={baseExpanded}
+        onclick={() => {
+          baseExpanded = !baseExpanded;
+          if (baseExpanded) routesExpanded = false;
+        }}
+        data-tip="Steer base"
+        aria-label="Toggle base control"
+        aria-pressed={baseExpanded}
+      >
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="15"
+          height="15"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="12" r="9" />
+          <circle cx="12" cy="12" r="2" />
+          <path d="M12 3v7M4.2 16.5l6.1-3.5M19.8 16.5l-6.1-3.5" />
+        </svg>
+      </button>
+    {/if}
     <button
       class="layers-toggle"
       class:active={layersExpanded}
@@ -6578,7 +6620,10 @@
       <button
         class="routes-toggle"
         class:active={routesExpanded}
-        onclick={() => (routesExpanded = !routesExpanded)}
+        onclick={() => {
+          routesExpanded = !routesExpanded;
+          if (routesExpanded) baseExpanded = false;
+        }}
         data-tip="Routes"
         aria-label="Toggle routes panel"
         aria-pressed={routesExpanded}
@@ -7294,6 +7339,7 @@
      the toolbar's button column; dark translucent so the white panel text
      stays readable over light chart tiles. Capped height with its own scroll
      so it never runs off the bottom of the map. */
+
   .left-overlay {
     position: absolute;
     top: 90px;
@@ -7306,6 +7352,9 @@
     border-radius: 4px;
     z-index: 1002;
     box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+  }
+  .left-overlay.base-overlay {
+    width: auto;
   }
 
   /* Sub-row for paired buttons inside the otherwise-vertical toolbar.
