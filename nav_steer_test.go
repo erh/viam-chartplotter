@@ -3,9 +3,9 @@ package vc
 import (
 	"context"
 	"math"
-	"time"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/golang/geo/r3"
 	geo "github.com/kellydunn/golang-geo"
