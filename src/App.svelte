@@ -26,6 +26,7 @@
   } from "./lib/fuelRate";
   import MarineMap from "./marineMap.svelte";
   import RoutesPanel from "./lib/RoutesPanel.svelte";
+  import BaseControl from "./lib/BaseControl.svelte";
   import {
     activeRouteFromGoal,
     latLngWaypoint,
@@ -227,6 +228,7 @@
     adsbSensorName: "",
     airstreamName: "",
     navServiceName: "",
+    baseName: "",
     routeSensorName: "",
     seatempSensorName: "",
     depthSensorName: "",
@@ -1073,6 +1075,7 @@
       "navigation",
       null
     );
+    globalConfig.baseName = filterResourcesFirstMatchingName(resources, "component", "base", null);
     globalConfig.routeSensorName = filterResourcesFirstMatchingName(
       resources,
       "component",
@@ -2426,6 +2429,11 @@
     }
   }
 
+  function baseClient(): VIAM.BaseClient | null {
+    if (!globalClient || !globalConfig.baseName) return null;
+    return new VIAM.BaseClient(globalClient, globalConfig.baseName);
+  }
+
   function navClient(): VIAM.NavigationClient | null {
     if (!globalClient || !globalConfig.navServiceName) return null;
     return new VIAM.NavigationClient(globalClient, globalConfig.navServiceName);
@@ -2616,6 +2624,10 @@
     />
   {/snippet}
 
+  {#snippet baseOverlay(close: () => void)}
+    <BaseControl name={globalConfig.baseName} getBase={baseClient} onClose={close} />
+  {/snippet}
+
   <main
     class="w-full lg:h-dvh p-2 grid grid-cols-1 lg:grid-cols-[1fr_1fr_1fr_22rem] grid-rows-3 lg:grid-rows-6 gap-2 bg-black"
   >
@@ -2652,6 +2664,7 @@
       {routePreview}
       areas={areasWithFolders}
       leftOverlay={globalConfig.navServiceName ? routesOverlay : undefined}
+      baseOverlay={globalConfig.baseName ? baseOverlay : undefined}
       pickPointActive={mapPickHandler !== null}
       onPickPoint={handleMapPick}
       onAddWaypoint={globalConfig.navServiceName ? addNavWaypoint : undefined}
