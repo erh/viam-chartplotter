@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/golang/geo/r3"
 	geo "github.com/kellydunn/golang-geo"
@@ -438,5 +439,71 @@ func TestNavWithoutHoldFinishesAtLastWaypoint(t *testing.T) {
 	svc.checkArrival(context.Background())
 	if g := svc.store.Goal(); g.State != goalSucceeded {
 		t.Fatalf("no hold: last waypoint should finish the route: %+v", g)
+	}
+}
+
+func TestHoldStop(t *testing.T) {
+	const r, coast = 2.0, 4.0
+	for _, tc := range []struct {
+		name          string
+		dist, closing float64
+		stopped, want bool
+	}{
+		{"inside radius, still", 1, 0, false, true},
+		{"outside radius, still", 3, 0, false, false},
+		// 1 m/s × 4 s = 4 m glide: from 5.5 m it ends at 1.5 m, inside.
+		{"glide ends inside: cut early", 5.5, 1, false, true},
+		{"glide ends outside: keep driving", 7, 1, false, false},
+		{"opening: no early cut", 2.5, -1, false, false},
+		{"stopped, within resume band", 3.5, 0, true, true},
+		{"stopped, drifted past band", 4.5, 0, true, false},
+		// Cut early at 9 m, still gliding in at 1.5 m/s: don't restart.
+		{"stopped mid-glide outside band", 9, 1.5, true, true},
+		{"stopped, drifting away past band", 4.5, -0.3, true, false},
+	} {
+		if got := holdStop(tc.dist, tc.closing, r, coast, tc.stopped); got != tc.want {
+			t.Errorf("%s: holdStop(%v, %v, stopped=%v) = %v, want %v", tc.name, tc.dist, tc.closing, tc.stopped, got, tc.want)
+		}
+	}
+}
+
+func TestNavConfigHoldCoast(t *testing.T) {
+	ok := NavConfig{MovementSensor: "gps", Base: "boat", SpeedKnots: 2, Hold: true, HoldCoastS: 3}
+	if _, _, err := ok.Validate("nav"); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []NavConfig{
+		{MovementSensor: "gps", Base: "boat", HoldCoastS: 3},
+		{MovementSensor: "gps", Base: "boat", Hold: true, HoldCoastS: -1},
+		{MovementSensor: "gps", Base: "boat", Hold: true, HoldCoastS: 600},
+	} {
+		if _, _, err := bad.Validate("nav"); err == nil {
+			t.Errorf("expected error for %+v", bad)
+		}
+	}
+}
+
+func TestNavHoldCutsMotorsBeforeTheGlide(t *testing.T) {
+	const mPerDegLat = 111195.0
+	hold := navPoint{Lat: 41.0, Lng: -71.0}
+	at := navPoint{Lat: hold.Lat - 6/mPerDegLat, Lng: hold.Lng}
+	b, calls, stops := drivenBase(t)
+	svc := &navService{
+		logger: logging.NewTestLogger(t), store: tempStore(t), ms: boat(&at), base: b, speedMPS: 1,
+		arrival: arrivalParamsFor(2), hold: true,
+	}
+	startRoute(t, svc, hold)
+
+	// 6 m out with no speed history: keep driving.
+	svc.steer(context.Background())
+	if len(*calls) != 1 || *stops != 0 {
+		t.Fatalf("first tick: calls=%d stops=%d", len(*calls), *stops)
+	}
+	// A second ago it was 8 m out: closing at 2 m/s, a 4 s glide covers 8 m,
+	// so the motors cut now, well outside the 2 m radius.
+	svc.holdPrevDist, svc.holdPrevAt = 8, time.Now().Add(-time.Second)
+	svc.steer(context.Background())
+	if *stops != 1 || len(*calls) != 1 {
+		t.Fatalf("early cut: calls=%d stops=%d", len(*calls), *stops)
 	}
 }
