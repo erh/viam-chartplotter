@@ -1844,6 +1844,9 @@
   // graphs are a few hundred px wide.
   const HISTORY_TRACK_POINTS = 10000;
   const HISTORY_GRAPH_BUCKETS = 200;
+  // Server-side rollup floor: every history query groups to at least this
+  // many minutes, so a cold scan returns ≤ 288 rows/day per series.
+  const HISTORY_MIN_BUCKET_MIN = 5;
 
   let historyStartStr = $state(
     toLocalInput(globalData.historyRange?.start ?? new Date(Date.now() - 7 * 24 * 3600 * 1000))
@@ -1975,8 +1978,8 @@
 
     const tuning = loadTuningFromParams(new URLSearchParams(window.location.search));
     const rangeMs = range.end.getTime() - range.start.getTime();
-    const trackBucket = bucketMinutesFor(rangeMs, HISTORY_TRACK_POINTS);
-    const graphBucket = bucketMinutesFor(rangeMs, HISTORY_GRAPH_BUCKETS);
+    const trackBucket = bucketMinutesFor(rangeMs, HISTORY_TRACK_POINTS, HISTORY_MIN_BUCKET_MIN);
+    const graphBucket = bucketMinutesFor(rangeMs, HISTORY_GRAPH_BUCKETS, HISTORY_MIN_BUCKET_MIN);
     const chunks = timeChunks(range.start, range.end, tuning.chunkHours);
     const errors: string[] = [];
     const triedNames = historyTrackSensorNames();

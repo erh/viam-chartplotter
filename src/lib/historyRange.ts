@@ -16,9 +16,10 @@ export const BUCKET_MINUTES = [
 // Smallest bucket (in minutes) that keeps a [start, end] window at or under
 // `maxBuckets` buckets. Windows that would need more than a day per bucket
 // get a day (the largest supported size).
-export function bucketMinutesFor(rangeMs: number, maxBuckets: number): number {
+// `minMinutes` sets a floor (the history view rolls up to at least 5 min).
+export function bucketMinutesFor(rangeMs: number, maxBuckets: number, minMinutes = 1): number {
   const rangeMin = Math.max(0, rangeMs) / 60000;
-  const need = rangeMin / Math.max(1, maxBuckets);
+  const need = Math.max(minMinutes, rangeMin / Math.max(1, maxBuckets));
   for (const m of BUCKET_MINUTES) {
     if (m >= need) return m;
   }

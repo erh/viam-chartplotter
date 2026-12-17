@@ -34,6 +34,12 @@ describe("bucketMinutesFor", () => {
     expect(bucketMinutesFor(30 * D, 200)).toBe(240);
   });
 
+  it("honours a minimum bucket", () => {
+    expect(bucketMinutesFor(2 * H, 10000, 5)).toBe(5);
+    expect(bucketMinutesFor(30 * D, 200, 5)).toBe(240);
+    expect(bucketMinutesFor(D, 10000, 4.5)).toBe(5);
+  });
+
   it("clamps to a day", () => {
     expect(bucketMinutesFor(5 * 365 * D, 200)).toBe(1440);
   });
