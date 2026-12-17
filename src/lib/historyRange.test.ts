@@ -8,7 +8,9 @@ import {
   fromLocalInput,
   rangeFromParams,
   writeRangeParams,
-  dayChunks,
+  timeChunks,
+  mergeGaugeRows,
+  loadTuningFromParams,
   runPool,
 } from "./historyRange";
 
@@ -129,25 +131,66 @@ describe("URL params", () => {
   });
 });
 
-describe("dayChunks", () => {
-  it("splits at UTC midnight", () => {
-    const c = dayChunks(new Date("2026-12-01T15:45:00Z"), new Date("2026-12-03T06:00:00Z"));
-    expect(c.map((r) => [r.start.toISOString(), r.end.toISOString()])).toEqual([
+describe("timeChunks", () => {
+  const S = new Date("2026-12-01T15:45:00Z");
+  const E = new Date("2026-12-03T06:00:00Z");
+  const iso = (c: { start: Date; end: Date }[]) =>
+    c.map((r) => [r.start.toISOString(), r.end.toISOString()]);
+  it("whole window when hours <= 0", () => {
+    expect(timeChunks(S, E, 0)).toHaveLength(1);
+  });
+  it("splits at UTC midnight for 24", () => {
+    expect(iso(timeChunks(S, E, 24))).toEqual([
       ["2026-12-01T15:45:00.000Z", "2026-12-02T00:00:00.000Z"],
       ["2026-12-02T00:00:00.000Z", "2026-12-03T00:00:00.000Z"],
       ["2026-12-03T00:00:00.000Z", "2026-12-03T06:00:00.000Z"],
     ]);
   });
-  it("one chunk inside a day, none for an empty range", () => {
-    expect(
-      dayChunks(new Date("2026-12-01T01:00:00Z"), new Date("2026-12-01T02:00:00Z"))
-    ).toHaveLength(1);
-    const t = new Date("2026-12-01T01:00:00Z");
-    expect(dayChunks(t, t)).toHaveLength(0);
+  it("splits at UTC multiples of 6h", () => {
+    const c = timeChunks(S, new Date("2026-12-02T01:00:00Z"), 6);
+    expect(iso(c)).toEqual([
+      ["2026-12-01T15:45:00.000Z", "2026-12-01T18:00:00.000Z"],
+      ["2026-12-01T18:00:00.000Z", "2026-12-02T00:00:00.000Z"],
+      ["2026-12-02T00:00:00.000Z", "2026-12-02T01:00:00.000Z"],
+    ]);
   });
-  it("starting exactly at midnight", () => {
-    const c = dayChunks(new Date("2026-12-01T00:00:00Z"), new Date("2026-12-02T00:00:00Z"));
-    expect(c).toHaveLength(1);
+  it("empty range", () => {
+    expect(timeChunks(S, S, 24)).toHaveLength(0);
+  });
+});
+
+describe("mergeGaugeRows", () => {
+  it("combines rows sharing a bucket", () => {
+    const m = mergeGaugeRows([
+      { _id: "b", ts: "2026-12-01T01:00:00Z", min: 5, max: 9 },
+      { _id: "a", ts: "2026-12-01T00:30:00Z", min: 3, max: 4 },
+      { _id: "a", ts: "2026-12-01T00:00:00Z", min: 4, max: 6 },
+    ]);
+    expect(m.map((r) => [r._id, r.ts.toISOString(), r.min, r.max])).toEqual([
+      ["a", "2026-12-01T00:00:00.000Z", 3, 6],
+      ["b", "2026-12-01T01:00:00.000Z", 5, 9],
+    ]);
+  });
+});
+
+describe("loadTuningFromParams", () => {
+  it("defaults and clamps", () => {
+    expect(loadTuningFromParams(new URLSearchParams(""))).toEqual({
+      chunkHours: 0,
+      concurrency: 3,
+    });
+    expect(loadTuningFromParams(new URLSearchParams("histChunkHours=6&histConcurrency=1"))).toEqual(
+      {
+        chunkHours: 6,
+        concurrency: 1,
+      }
+    );
+    expect(
+      loadTuningFromParams(new URLSearchParams("histChunkHours=x&histConcurrency=99"))
+    ).toEqual({
+      chunkHours: 0,
+      concurrency: 10,
+    });
   });
 });
 

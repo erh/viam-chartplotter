@@ -30,11 +30,13 @@
   import {
     bucketExprs,
     bucketMinutesFor,
-    dayChunks,
+    loadTuningFromParams,
+    mergeGaugeRows,
     formatRange,
     fromLocalInput,
     rangeFromParams,
     runPool,
+    timeChunks,
     toLocalInput,
     validateRange,
     writeRangeParams,
@@ -1698,29 +1700,6 @@
     return runTabularQuery("gauge[" + g + "]", built.scope, built.query);
   }
 
-  // Gauge history for an explicit historical window, from the cold store.
-  // Bucket size scales with the window so the sparkline stays ~HISTORY_GRAPH_BUCKETS
-  // wide whether the window is an afternoon or a season.
-  async function gaugeWindowMQL(g: string, range: HistoryRange, bucketMinutes: number) {
-    var { hourExpr, minuteExpr } = bucketExprs(bucketMinutes);
-    var built = await buildTabularQuery(
-      g,
-      [
-        {
-          $group: {
-            _id: bucketIdConcat(minuteExpr, hourExpr),
-            ts: { $min: "$time_received" },
-            min: { $min: "$data.readings.Level" },
-            max: { $max: "$data.readings.Level" },
-          },
-        },
-        { $sort: { ts: 1 } },
-      ],
-      { startTime: range.start, endTime: range.end }
-    );
-    return runTabularQuery("gaugeWindow[" + g + "]", built.scope, built.query, { hot: false });
-  }
-
   async function positionHistoryMQL(dc, startTime) {
     if (globalConfig.movementSensorForQuery != "") {
       var res = await positionHistoryMQLNamed(dc, startTime, globalConfig.movementSensorForQuery);
@@ -1850,8 +1829,6 @@
   // graphs are a few hundred px wide.
   const HISTORY_TRACK_POINTS = 10000;
   const HISTORY_GRAPH_BUCKETS = 200;
-  // Cold queries in flight at once while loading a range.
-  const HISTORY_CONCURRENCY = 3;
 
   let historyStartStr = $state(
     toLocalInput(globalData.historyRange?.start ?? new Date(Date.now() - 7 * 24 * 3600 * 1000))
@@ -1896,34 +1873,74 @@
   // cold store. Called on Apply and once the cloud client first connects when
   // the page opened with ?histStart/histEnd.
   // Movement sensors to try for a track, best guess first.
+  // movementSensorName (the best-scored sensor) goes before the alternates,
+  // which are in resource order: on cm40 that put mobile-gps, whose capture is
+  // off, ahead of garmin and cost a whole wasted cold scan.
   function historyTrackSensorNames(): string[] {
     return [
       globalConfig.movementSensorForQuery,
-      ...globalConfig.movementSensorAlternates,
       globalConfig.movementSensorName,
+      ...globalConfig.movementSensorAlternates,
     ].filter((n, i, a) => n && a.indexOf(n) === i);
   }
 
-  // Cheapest possible "does this sensor have any positions in the window"
-  // check, so a whole multi-day load isn't spent on a sensor whose capture is
-  // off (cm40's mobile-gps, for one).
-  async function hasPositions(n: string, range: HistoryRange, hot: boolean): Promise<boolean> {
-    const built = await buildTabularQuery(n, [{ $limit: 1 }], {
-      methodName: "Position",
-      startTime: range.start,
-      endTime: range.end,
-    });
-    const rows = await runTabularQuery("probe[" + n + "]", built.scope, built.query, { hot });
-    return rows.length > 0;
+  // Every gauge's history for one window in a single query (per data scope),
+  // instead of one cold query per tank: cold queries cost roughly the same
+  // however narrow they are, so fewer is what makes this faster.
+  async function gaugesWindowMQL(
+    gauges: string[],
+    range: HistoryRange,
+    bucketMinutes: number
+  ): Promise<Record<string, any[]>> {
+    const { hourExpr, minuteExpr } = bucketExprs(bucketMinutes);
+    // Gauges on a remote part need that part's client + ids.
+    const groups = new Map<string, { scope: any; leaves: Map<string, string> }>();
+    for (const g of gauges) {
+      const scope = await dataClientForComponent(g);
+      const key = scope.orgId + "|" + scope.locationId + "|" + scope.robotId + "|" + scope.source;
+      if (!groups.has(key)) groups.set(key, { scope, leaves: new Map() });
+      groups.get(key)!.leaves.set(g.split(":").pop() || g, g);
+    }
+    const out: Record<string, any[]> = {};
+    for (const { scope, leaves } of groups.values()) {
+      const query = [
+        {
+          $match: {
+            location_id: scope.locationId,
+            robot_id: scope.robotId,
+            component_name: { $in: [...leaves.keys()] },
+            time_received: { $gte: range.start, $lte: range.end },
+          },
+        },
+        {
+          $group: {
+            _id: { c: "$component_name", b: bucketIdConcat(minuteExpr, hourExpr) },
+            ts: { $min: "$time_received" },
+            min: { $min: "$data.readings.Level" },
+            max: { $max: "$data.readings.Level" },
+          },
+        },
+      ].map((st) => BSON.serialize(st));
+      const rows = await runTabularQuery("gaugesWindow[" + leaves.size + "]", scope, query, {
+        hot: false,
+      });
+      for (const r of rows) {
+        const g = leaves.get(r?._id?.c);
+        if (!g) continue;
+        (out[g] ??= []).push({ _id: r._id.b, ts: r.ts, min: r.min, max: r.max });
+      }
+    }
+    return out;
   }
 
   // Load the active range's track, depth, gauge and sea-temp history from the
   // cold store. Called on Apply and once the cloud client first connects when
   // the page opened with ?histStart/histEnd.
   //
-  // Cold queries over a long window are slow, so the window is split into UTC
-  // days and queried HISTORY_CONCURRENCY at a time, track first, publishing
-  // as each day lands so the map fills in progressively.
+  // Track first (the map is the point), then depth, all tanks in one query,
+  // and sea temp, run histConcurrency at a time. The window can be cut into
+  // ?histChunkHours pieces (default: whole window per query); every query is
+  // logged with its window, row count and time so the knobs can be tuned.
   async function loadHistoryRange() {
     const range = globalData.historyRange;
     if (!range) return;
@@ -1941,141 +1958,209 @@
     globalData.gaugesToHistorical = {};
     globalData.seaTempHistorical = null;
 
+    const tuning = loadTuningFromParams(new URLSearchParams(window.location.search));
     const rangeMs = range.end.getTime() - range.start.getTime();
     const trackBucket = bucketMinutesFor(rangeMs, HISTORY_TRACK_POINTS);
     const graphBucket = bucketMinutesFor(rangeMs, HISTORY_GRAPH_BUCKETS);
-    const days = dayChunks(range.start, range.end);
+    const chunks = timeChunks(range.start, range.end, tuning.chunkHours);
     const errors: string[] = [];
     const triedNames = historyTrackSensorNames();
+    const gaugeNames = Object.keys(globalData.gauges);
 
-    try {
-      // Pick the sensor that has data: probe every candidate in parallel,
-      // take the first (in preference order) that answers. Cold first; if
-      // cold has nothing anywhere, the recent store (diagnostic + partial).
-      let hot = false;
-      const probe = async (useHot: boolean) => {
-        const res = await Promise.all(
-          triedNames.map((n) =>
-            hasPositions(n, range, useHot).catch((e) => {
-              errors.push("probe[" + n + "]: " + (e?.message || String(e)));
-              return false;
-            })
-          )
-        );
-        return triedNames.find((_, i) => res[i]) ?? null;
-      };
-      let sensor = await probe(false);
-      if (stale()) return;
-      if (!sensor && errors.length === 0) {
-        sensor = await probe(true);
-        if (stale()) return;
-        hot = sensor !== null;
-      }
+    // Accumulators, keyed by bucket _id, so chunks merge cleanly.
+    const trackById = new Map<string, PositionPoint>();
+    const depthById: Record<string, number> = {};
+    const gaugeRows: Record<string, any[]> = {};
+    const seaTempById = new Map<string, any>();
+    const publishTrack = () => {
+      globalData.posHistory = [...trackById.values()]
+        .map((p) =>
+          p._id && depthById[p._id] !== undefined ? { ...p, depth: depthById[p._id] } : p
+        )
+        // Newest-first, like the live posHistory.
+        .sort((a, b) => b.ts.getTime() - a.ts.getTime());
+    };
 
-      // Accumulators, keyed by bucket _id. Day chunks are UTC-aligned so a
-      // bucket never straddles two of them.
-      const trackById = new Map<string, PositionPoint>();
-      const depthById: Record<string, number> = {};
-      const gaugeRows: Record<string, any[]> = {};
-      const seaTempRows: any[] = [];
-      const publishTrack = () => {
-        const pts = [...trackById.values()]
-          .map((p) =>
-            p._id && depthById[p._id] !== undefined ? { ...p, depth: depthById[p._id] } : p
-          )
-          // Newest-first, like the live posHistory.
-          .sort((a, b) => b.ts.getTime() - a.ts.getTime());
-        globalData.posHistory = pts;
-      };
-      const byTs = (a: any, b: any) => new Date(a.ts).getTime() - new Date(b.ts).getTime();
-
-      type Task = { kind: string; run: () => Promise<void> };
-      const tasks: Task[] = [];
-      let trackLeft = 0;
-      if (sensor) {
-        for (const d of days) {
-          trackLeft++;
-          tasks.push({
-            kind: "track",
-            run: async () => {
-              const pts = await queryTrackWindow(d.start, d.end, {
-                hot,
-                coldFallback: false,
-                bucketMinutes: trackBucket,
-                errors,
-                anyFixPerBucket: true,
-                names: [sensor!],
-              });
-              if (stale()) return;
-              for (const p of pts) trackById.set(p._id ?? String(p.ts.getTime()), p);
-              publishTrack();
-            },
-          });
-        }
-        if (globalConfig.depthSensorName) {
-          for (const d of days) {
-            tasks.push({
-              kind: "depth",
-              run: async () => {
-                const rows = await depthWindowMQL(d, trackBucket, hot);
-                if (stale()) return;
-                for (const r of rows) {
-                  if (typeof r.depth === "number") depthById[r._id] = r.depth * 3.28084; // feet
-                }
-                publishTrack();
-              },
-            });
-          }
-        }
-      }
-      for (const g in globalData.gauges) {
-        for (const d of days) {
-          tasks.push({
-            kind: "gauge",
-            run: async () => {
-              const rows = await gaugeWindowMQL(g, d, graphBucket);
-              if (stale()) return;
-              gaugeRows[g] = (gaugeRows[g] ?? []).concat(rows).sort(byTs);
-              globalData.gaugesToHistorical[g] = { ts: new Date(), data: gaugeRows[g] };
-            },
-          });
-        }
-      }
-      if (globalConfig.seatempSensorName) {
-        for (const d of days) {
-          tasks.push({
-            kind: "seatemp",
-            run: async () => {
-              const rows = await seaTempWindowMQL(d, graphBucket);
-              if (stale()) return;
-              seaTempRows.push(...rows);
-              seaTempRows.sort(byTs);
-              globalData.seaTempHistorical = { ts: new Date(), data: [...seaTempRows] };
-            },
-          });
-        }
-      }
-
-      let done = 0;
-      globalData.historyProgress = { done: 0, total: tasks.length };
+    type Task = { kind: string; win: HistoryRange; run: () => Promise<number> };
+    const winLabel = (d: HistoryRange) =>
+      d.start.toISOString().slice(0, 16).replace("T", " ") +
+      " → " +
+      d.end.toISOString().slice(0, 16).replace("T", " ") +
+      "Z";
+    let done = 0;
+    let total = 0;
+    const runTasks = async (tasks: Task[]) => {
+      total += tasks.length;
+      globalData.historyProgress = { done, total };
       await runPool(
-        tasks.map((t) => t.run),
-        HISTORY_CONCURRENCY,
+        tasks.map((t) => async () => {
+          const t0 = performance.now();
+          console.log("history: start " + t.kind + " " + winLabel(t.win));
+          try {
+            const n = await t.run();
+            console.log(
+              "history: done  " +
+                t.kind +
+                " " +
+                winLabel(t.win) +
+                " — " +
+                n +
+                " rows in " +
+                Math.round(performance.now() - t0) +
+                "ms"
+            );
+          } catch (e: any) {
+            console.log(
+              "history: FAIL  " +
+                t.kind +
+                " " +
+                winLabel(t.win) +
+                " after " +
+                Math.round(performance.now() - t0) +
+                "ms: " +
+                (e?.message || String(e))
+            );
+            throw e;
+          }
+        }),
+        tuning.concurrency,
         (i, r) => {
           if (stale()) return;
-          if (r instanceof Error) {
-            console.log("history: " + tasks[i].kind + " chunk failed", r);
-            if (tasks[i].kind === "track") errors.push("track: " + r.message);
+          if (r instanceof Error && tasks[i].kind.startsWith("track")) {
+            errors.push(tasks[i].kind + ": " + r.message);
           }
           done++;
-          globalData.historyProgress = { done, total: tasks.length };
-          if (tasks[i].kind === "track" && --trackLeft === 0 && trackById.size > 0) {
-            // Whole track in: fit the map to it once, not on every day.
-            globalData.historyFitRequest++;
-          }
+          globalData.historyProgress = { done, total };
         }
       );
+    };
+    const trackTasks = (n: string, hot: boolean): Task[] =>
+      chunks.map((c) => ({
+        kind: "track[" + n + (hot ? ",recent" : "") + "]",
+        win: c,
+        run: async () => {
+          const pts = await queryTrackWindow(c.start, c.end, {
+            hot,
+            coldFallback: false,
+            bucketMinutes: trackBucket,
+            errors,
+            anyFixPerBucket: true,
+            names: [n],
+          });
+          if (stale()) return pts.length;
+          for (const p of pts) trackById.set(p._id ?? String(p.ts.getTime()), p);
+          publishTrack();
+          return pts.length;
+        },
+      }));
+
+    const loadT0 = performance.now();
+    console.log(
+      "history: " +
+        formatRange(range) +
+        " — " +
+        chunks.length +
+        " window(s) of " +
+        (tuning.chunkHours || "all") +
+        (tuning.chunkHours ? "h" : "") +
+        ", " +
+        tuning.concurrency +
+        " at a time; sensors to try: " +
+        (triedNames.join(", ") || "none") +
+        "; track bucket " +
+        trackBucket +
+        " min, graph bucket " +
+        graphBucket +
+        " min" +
+        " (tune with &histChunkHours=N&histConcurrency=N)"
+    );
+
+    try {
+      // Phase 1: the track. First sensor (in preference order) with data
+      // wins; if cold has nothing for any of them, try the recent store so
+      // an empty cold store can be told apart from a broken query.
+      let sensor: string | null = null;
+      let hot = false;
+      for (const useHot of [false, true]) {
+        for (const n of triedNames) {
+          await runTasks(trackTasks(n, useHot));
+          if (stale()) return;
+          if (trackById.size > 0) {
+            sensor = n;
+            hot = useHot;
+            break;
+          }
+          if (errors.length > 0) break;
+        }
+        if (sensor || errors.length > 0) break;
+      }
+      if (trackById.size > 0) globalData.historyFitRequest++;
+
+      // Phase 2: depth, tanks, sea temp, all through one pool.
+      const rest: Task[] = [];
+      for (const c of chunks) {
+        if (sensor && globalConfig.depthSensorName) {
+          rest.push({
+            kind: "depth",
+            win: c,
+            run: async () => {
+              const rows = await depthWindowMQL(c, trackBucket, hot);
+              if (stale()) return rows.length;
+              for (const r of rows) {
+                if (typeof r.depth === "number") depthById[r._id] = r.depth * 3.28084; // feet
+              }
+              publishTrack();
+              return rows.length;
+            },
+          });
+        }
+        if (gaugeNames.length > 0) {
+          rest.push({
+            kind: "tanks[" + gaugeNames.length + "]",
+            win: c,
+            run: async () => {
+              const byGauge = await gaugesWindowMQL(gaugeNames, c, graphBucket);
+              if (stale()) return 0;
+              let n = 0;
+              for (const g in byGauge) {
+                n += byGauge[g].length;
+                gaugeRows[g] = mergeGaugeRows((gaugeRows[g] ?? []).concat(byGauge[g]));
+                globalData.gaugesToHistorical[g] = { ts: new Date(), data: gaugeRows[g] };
+              }
+              return n;
+            },
+          });
+        }
+        if (globalConfig.seatempSensorName) {
+          rest.push({
+            kind: "seatemp",
+            win: c,
+            run: async () => {
+              const rows = await seaTempWindowMQL(c, graphBucket);
+              if (stale()) return rows.length;
+              for (const r of rows) if (!seaTempById.has(r._id)) seaTempById.set(r._id, r);
+              globalData.seaTempHistorical = {
+                ts: new Date(),
+                data: [...seaTempById.values()].sort(
+                  (a, b) => new Date(a.ts).getTime() - new Date(b.ts).getTime()
+                ),
+              };
+              return rows.length;
+            },
+          });
+        }
+      }
+      await runTasks(rest);
       if (stale()) return;
+      console.log(
+        "history: all " +
+          total +
+          " queries done in " +
+          Math.round(performance.now() - loadT0) +
+          "ms, " +
+          trackById.size +
+          " track points"
+      );
 
       const count = trackById.size;
       if (hot && count > 0) {

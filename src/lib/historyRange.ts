@@ -127,21 +127,58 @@ export function formatRange(r: HistoryRange, locale?: string): string {
   return `${fmt(r.start)} – ${fmt(r.end)}`;
 }
 
-// Split [start, end] at UTC midnights. Chunking on UTC days (not local) keeps
-// every bucket size in BUCKET_MINUTES inside one chunk, because the MQL bucket
-// id is built from UTC $hour/$minute — so per-chunk results never share an _id.
-export function dayChunks(start: Date, end: Date): HistoryRange[] {
-  const out: HistoryRange[] = [];
-  let t = start.getTime();
+// Split [start, end] into chunks of `hours`, cut at UTC multiples of that
+// size (so 24 → UTC midnights, 6 → 00/06/12/18Z). hours <= 0 → one chunk.
+// Chunks that tile a day keep the sub-day bucket sizes in BUCKET_MINUTES from
+// straddling two chunks; anything else may split a bucket, which
+// mergeGaugeRows / the track's _id map absorb.
+export function timeChunks(start: Date, end: Date, hours: number): HistoryRange[] {
+  const s = start.getTime();
   const e = end.getTime();
+  if (e <= s) return [];
+  if (!(hours > 0)) return [{ start: new Date(s), end: new Date(e) }];
+  const step = hours * 3600 * 1000;
+  const out: HistoryRange[] = [];
+  let t = s;
   while (t < e) {
-    const next = new Date(t);
-    next.setUTCHours(24, 0, 0, 0);
-    const stop = Math.min(next.getTime(), e);
+    const stop = Math.min((Math.floor(t / step) + 1) * step, e);
     out.push({ start: new Date(t), end: new Date(stop) });
     t = stop;
   }
   return out;
+}
+
+// Merge gauge rows ({_id, ts, min, max}) from chunks that may share a bucket
+// _id: min of mins, max of maxes, earliest ts. Returned sorted by ts.
+export function mergeGaugeRows(rows: { _id: string; ts: any; min: number; max: number }[]) {
+  const by = new Map<string, { _id: string; ts: Date; min: number; max: number }>();
+  for (const r of rows) {
+    const ts = r.ts instanceof Date ? r.ts : new Date(r.ts);
+    const cur = by.get(r._id);
+    if (!cur) {
+      by.set(r._id, { _id: r._id, ts, min: r.min, max: r.max });
+    } else {
+      if (ts < cur.ts) cur.ts = ts;
+      if (r.min < cur.min) cur.min = r.min;
+      if (r.max > cur.max) cur.max = r.max;
+    }
+  }
+  return [...by.values()].sort((a, b) => a.ts.getTime() - b.ts.getTime());
+}
+
+// Tuning knobs for the load, from the URL so they can be tried without a
+// rebuild: ?histChunkHours=N (0 = whole window in one query; default) and
+// ?histConcurrency=N (default 3).
+export function loadTuningFromParams(params: URLSearchParams): {
+  chunkHours: number;
+  concurrency: number;
+} {
+  const ch = Number(params.get("histChunkHours"));
+  const cc = Number(params.get("histConcurrency"));
+  return {
+    chunkHours: Number.isFinite(ch) && ch > 0 ? ch : 0,
+    concurrency: Number.isFinite(cc) && cc >= 1 ? Math.min(10, Math.floor(cc)) : 3,
+  };
 }
 
 // Run async tasks with at most `limit` in flight, calling onResult as each
