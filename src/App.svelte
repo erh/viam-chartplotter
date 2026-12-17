@@ -30,9 +30,11 @@
   import {
     bucketExprs,
     bucketMinutesFor,
+    dayChunks,
     formatRange,
     fromLocalInput,
     rangeFromParams,
+    runPool,
     toLocalInput,
     validateRange,
     writeRangeParams,
@@ -203,6 +205,8 @@
     historyError: null as string | null,
     // Bumped after a range loads so MarineMap fits the view to the track.
     historyFitRequest: 0,
+    // Day-chunk queries finished / total while a range loads.
+    historyProgress: null as { done: number; total: number } | null,
   });
 
   const SETTINGS_COOKIE_OPTS = { expires: 365, sameSite: "lax" as const, path: "/" };
@@ -1697,10 +1701,8 @@
   // Gauge history for an explicit historical window, from the cold store.
   // Bucket size scales with the window so the sparkline stays ~HISTORY_GRAPH_BUCKETS
   // wide whether the window is an afternoon or a season.
-  async function gaugeWindowMQL(g: string, range: HistoryRange) {
-    var { hourExpr, minuteExpr } = bucketExprs(
-      bucketMinutesFor(range.end.getTime() - range.start.getTime(), HISTORY_GRAPH_BUCKETS)
-    );
+  async function gaugeWindowMQL(g: string, range: HistoryRange, bucketMinutes: number) {
+    var { hourExpr, minuteExpr } = bucketExprs(bucketMinutes);
     var built = await buildTabularQuery(
       g,
       [
@@ -1771,17 +1773,14 @@
       // historical window, and sorting weeks of raw 1 Hz GPS in the cold
       // store is the expensive part of the query.
       anyFixPerBucket?: boolean;
+      // Query only these sensors (the history view resolves the name once
+      // up front instead of re-probing it for every day).
+      names?: string[];
     }
   ): Promise<PositionPoint[]> {
     if (!globalCloudClient) return [];
-    const names: string[] = [];
-    if (globalConfig.movementSensorForQuery) names.push(globalConfig.movementSensorForQuery);
-    for (const n of globalConfig.movementSensorAlternates) {
-      if (!names.includes(n)) names.push(n);
-    }
-    if (globalConfig.movementSensorName && !names.includes(globalConfig.movementSensorName)) {
-      names.push(globalConfig.movementSensorName);
-    }
+    const names: string[] = opts.names ? [...opts.names] : [];
+    if (!opts.names) names.push(...historyTrackSensorNames());
     const { hourExpr, minuteExpr } = bucketExprs(opts.bucketMinutes);
     for (const n of names) {
       let rows: any[] = [];
@@ -1851,6 +1850,8 @@
   // graphs are a few hundred px wide.
   const HISTORY_TRACK_POINTS = 10000;
   const HISTORY_GRAPH_BUCKETS = 200;
+  // Cold queries in flight at once while loading a range.
+  const HISTORY_CONCURRENCY = 3;
 
   let historyStartStr = $state(
     toLocalInput(globalData.historyRange?.start ?? new Date(Date.now() - 7 * 24 * 3600 * 1000))
@@ -1894,6 +1895,35 @@
   // Load the active range's track, depth, gauge and sea-temp history from the
   // cold store. Called on Apply and once the cloud client first connects when
   // the page opened with ?histStart/histEnd.
+  // Movement sensors to try for a track, best guess first.
+  function historyTrackSensorNames(): string[] {
+    return [
+      globalConfig.movementSensorForQuery,
+      ...globalConfig.movementSensorAlternates,
+      globalConfig.movementSensorName,
+    ].filter((n, i, a) => n && a.indexOf(n) === i);
+  }
+
+  // Cheapest possible "does this sensor have any positions in the window"
+  // check, so a whole multi-day load isn't spent on a sensor whose capture is
+  // off (cm40's mobile-gps, for one).
+  async function hasPositions(n: string, range: HistoryRange, hot: boolean): Promise<boolean> {
+    const built = await buildTabularQuery(n, [{ $limit: 1 }], {
+      methodName: "Position",
+      startTime: range.start,
+      endTime: range.end,
+    });
+    const rows = await runTabularQuery("probe[" + n + "]", built.scope, built.query, { hot });
+    return rows.length > 0;
+  }
+
+  // Load the active range's track, depth, gauge and sea-temp history from the
+  // cold store. Called on Apply and once the cloud client first connects when
+  // the page opened with ?histStart/histEnd.
+  //
+  // Cold queries over a long window are slow, so the window is split into UTC
+  // days and queried HISTORY_CONCURRENCY at a time, track first, publishing
+  // as each day lands so the map fills in progressively.
   async function loadHistoryRange() {
     const range = globalData.historyRange;
     if (!range) return;
@@ -1906,91 +1936,157 @@
     const stale = () => seq !== historyLoadSeq || globalData.historyRange !== range;
     globalData.historyLoading = true;
     globalData.historyError = null;
+    globalData.historyProgress = null;
     globalData.posHistory = [];
     globalData.gaugesToHistorical = {};
     globalData.seaTempHistorical = null;
 
     const rangeMs = range.end.getTime() - range.start.getTime();
     const trackBucket = bucketMinutesFor(rangeMs, HISTORY_TRACK_POINTS);
-    const trackErrors: string[] = [];
-    const triedNames = [
-      globalConfig.movementSensorForQuery,
-      ...globalConfig.movementSensorAlternates,
-      globalConfig.movementSensorName,
-    ].filter((n, i, a) => n && a.indexOf(n) === i);
+    const graphBucket = bucketMinutesFor(rangeMs, HISTORY_GRAPH_BUCKETS);
+    const days = dayChunks(range.start, range.end);
+    const errors: string[] = [];
+    const triedNames = historyTrackSensorNames();
+
     try {
-      let track = await queryTrackWindow(range.start, range.end, {
-        hot: false,
-        coldFallback: false,
-        bucketMinutes: trackBucket,
-        errors: trackErrors,
-        anyFixPerBucket: true,
-      });
+      // Pick the sensor that has data: probe every candidate in parallel,
+      // take the first (in preference order) that answers. Cold first; if
+      // cold has nothing anywhere, the recent store (diagnostic + partial).
+      let hot = false;
+      const probe = async (useHot: boolean) => {
+        const res = await Promise.all(
+          triedNames.map((n) =>
+            hasPositions(n, range, useHot).catch((e) => {
+              errors.push("probe[" + n + "]: " + (e?.message || String(e)));
+              return false;
+            })
+          )
+        );
+        return triedNames.find((_, i) => res[i]) ?? null;
+      };
+      let sensor = await probe(false);
       if (stale()) return;
-      let fromRecentStore = false;
-      if (track.length === 0 && trackErrors.length === 0) {
-        // Cold came back empty. Ask the recent (hot) store too: if it has
-        // the tail of the window, the query is fine and cold is the gap.
-        track = await queryTrackWindow(range.start, range.end, {
-          hot: true,
-          coldFallback: false,
-          bucketMinutes: trackBucket,
-          errors: trackErrors,
-          anyFixPerBucket: true,
-        });
+      if (!sensor && errors.length === 0) {
+        sensor = await probe(true);
         if (stale()) return;
-        fromRecentStore = track.length > 0;
+        hot = sensor !== null;
       }
-      // Map draws newest-first like the live posHistory.
-      track = track.reverse();
-      globalData.posHistory = track;
-      if (track.length > 0) globalData.historyFitRequest++;
 
-      if (track.length > 0 && globalConfig.depthSensorName) {
-        try {
-          const depth = await depthWindowMQL(range, trackBucket);
-          if (stale()) return;
-          const lookup: Record<string, number> = {};
-          for (const d of depth) {
-            if (typeof d.depth === "number") lookup[d._id] = d.depth * 3.28084; // feet
+      // Accumulators, keyed by bucket _id. Day chunks are UTC-aligned so a
+      // bucket never straddles two of them.
+      const trackById = new Map<string, PositionPoint>();
+      const depthById: Record<string, number> = {};
+      const gaugeRows: Record<string, any[]> = {};
+      const seaTempRows: any[] = [];
+      const publishTrack = () => {
+        const pts = [...trackById.values()]
+          .map((p) =>
+            p._id && depthById[p._id] !== undefined ? { ...p, depth: depthById[p._id] } : p
+          )
+          // Newest-first, like the live posHistory.
+          .sort((a, b) => b.ts.getTime() - a.ts.getTime());
+        globalData.posHistory = pts;
+      };
+      const byTs = (a: any, b: any) => new Date(a.ts).getTime() - new Date(b.ts).getTime();
+
+      type Task = { kind: string; run: () => Promise<void> };
+      const tasks: Task[] = [];
+      let trackLeft = 0;
+      if (sensor) {
+        for (const d of days) {
+          trackLeft++;
+          tasks.push({
+            kind: "track",
+            run: async () => {
+              const pts = await queryTrackWindow(d.start, d.end, {
+                hot,
+                coldFallback: false,
+                bucketMinutes: trackBucket,
+                errors,
+                anyFixPerBucket: true,
+                names: [sensor!],
+              });
+              if (stale()) return;
+              for (const p of pts) trackById.set(p._id ?? String(p.ts.getTime()), p);
+              publishTrack();
+            },
+          });
+        }
+        if (globalConfig.depthSensorName) {
+          for (const d of days) {
+            tasks.push({
+              kind: "depth",
+              run: async () => {
+                const rows = await depthWindowMQL(d, trackBucket, hot);
+                if (stale()) return;
+                for (const r of rows) {
+                  if (typeof r.depth === "number") depthById[r._id] = r.depth * 3.28084; // feet
+                }
+                publishTrack();
+              },
+            });
           }
-          globalData.posHistory = track.map((p) =>
-            p._id && lookup[p._id] !== undefined ? { ...p, depth: lookup[p._id] } : p
-          );
-        } catch (e) {
-          console.log("history: depth failed", e);
         }
       }
-
       for (const g in globalData.gauges) {
-        try {
-          const data = await gaugeWindowMQL(g, range);
-          if (stale()) return;
-          globalData.gaugesToHistorical[g] = { ts: new Date(), data };
-        } catch (e) {
-          console.log("history: gauge " + g + " failed", e);
+        for (const d of days) {
+          tasks.push({
+            kind: "gauge",
+            run: async () => {
+              const rows = await gaugeWindowMQL(g, d, graphBucket);
+              if (stale()) return;
+              gaugeRows[g] = (gaugeRows[g] ?? []).concat(rows).sort(byTs);
+              globalData.gaugesToHistorical[g] = { ts: new Date(), data: gaugeRows[g] };
+            },
+          });
         }
       }
-
       if (globalConfig.seatempSensorName) {
-        try {
-          const data = await seaTempWindowMQL(range);
-          if (stale()) return;
-          globalData.seaTempHistorical = { ts: new Date(), data };
-        } catch (e) {
-          console.log("history: sea temp failed", e);
+        for (const d of days) {
+          tasks.push({
+            kind: "seatemp",
+            run: async () => {
+              const rows = await seaTempWindowMQL(d, graphBucket);
+              if (stale()) return;
+              seaTempRows.push(...rows);
+              seaTempRows.sort(byTs);
+              globalData.seaTempHistorical = { ts: new Date(), data: [...seaTempRows] };
+            },
+          });
         }
       }
 
-      if (fromRecentStore) {
+      let done = 0;
+      globalData.historyProgress = { done: 0, total: tasks.length };
+      await runPool(
+        tasks.map((t) => t.run),
+        HISTORY_CONCURRENCY,
+        (i, r) => {
+          if (stale()) return;
+          if (r instanceof Error) {
+            console.log("history: " + tasks[i].kind + " chunk failed", r);
+            if (tasks[i].kind === "track") errors.push("track: " + r.message);
+          }
+          done++;
+          globalData.historyProgress = { done, total: tasks.length };
+          if (tasks[i].kind === "track" && --trackLeft === 0 && trackById.size > 0) {
+            // Whole track in: fit the map to it once, not on every day.
+            globalData.historyFitRequest++;
+          }
+        }
+      );
+      if (stale()) return;
+
+      const count = trackById.size;
+      if (hot && count > 0) {
         globalData.historyError =
           "The cold store returned no positions for this range; showing what the recent store still has (" +
-          track.length +
+          count +
           " points).";
-      } else if (track.length === 0) {
+      } else if (count === 0) {
         globalData.historyError =
-          trackErrors.length > 0
-            ? "Cold-store track problem: " + trackErrors.join("; ")
+          errors.length > 0
+            ? "Cold-store track problem: " + errors.join("; ")
             : triedNames.length === 0
               ? "No GPS / movement sensor found on this machine yet, so there's nothing to query."
               : "No position data in the cold store for that range (looked for " +
@@ -2000,7 +2096,10 @@
     } catch (e: any) {
       if (!stale()) globalData.historyError = e?.message || String(e);
     } finally {
-      if (!stale()) globalData.historyLoading = false;
+      if (!stale()) {
+        globalData.historyLoading = false;
+        globalData.historyProgress = null;
+      }
     }
   }
 
@@ -2205,7 +2304,7 @@
 
   // Depth for a historical window, bucketed like the track so the two join
   // on _id. Cold store only (see loadHistoryRange).
-  async function depthWindowMQL(range: HistoryRange, bucketMinutes: number) {
+  async function depthWindowMQL(range: HistoryRange, bucketMinutes: number, hot = false) {
     const { hourExpr, minuteExpr } = bucketExprs(bucketMinutes);
     var built = await buildTabularQuery(
       globalConfig.depthSensorName,
@@ -2221,14 +2320,12 @@
       ],
       { startTime: range.start, endTime: range.end }
     );
-    return runTabularQuery("depthWindow", built.scope, built.query, { hot: false });
+    return runTabularQuery("depthWindow", built.scope, built.query, { hot });
   }
 
   // Sea temp for a historical window, same row shape as seaTempHistoryMQL.
-  async function seaTempWindowMQL(range: HistoryRange) {
-    const { hourExpr, minuteExpr } = bucketExprs(
-      bucketMinutesFor(range.end.getTime() - range.start.getTime(), HISTORY_GRAPH_BUCKETS)
-    );
+  async function seaTempWindowMQL(range: HistoryRange, bucketMinutes: number) {
+    const { hourExpr, minuteExpr } = bucketExprs(bucketMinutes);
     var built = await buildTabularQuery(
       globalConfig.seatempSensorName,
       [
@@ -3367,7 +3464,7 @@
     {/if}
 
     <div class="flex flex-col gap-3 text-white text-sm">
-      <div class="flex items-center gap-6 flex-wrap">
+      <div class="flex items-center gap-x-6 gap-y-1 flex-wrap">
         {#if globalConfig.vicPowerNames.length > 0}
           <a href="#yacht-details" class="text-blue-400 hover:underline">Yacht Details →</a>
         {/if}
@@ -3383,52 +3480,54 @@
           />
           <span>show last 4 hours in graphs</span>
         </label>
-      </div>
-      {#if !chartOnly}
-        <!-- Historical date range: track, depth and graphs for a past window,
-             loaded from the cold store. -->
-        <form
-          class="flex items-center gap-2 flex-wrap"
-          onsubmit={(e) => {
-            e.preventDefault();
-            applyHistoryRange();
-          }}
-        >
-          <span class="text-gray-300">History</span>
-          <input
-            type="datetime-local"
-            class="bg-dark px-1 rounded text-white"
-            aria-label="History start"
-            bind:value={historyStartStr}
-          />
-          <span class="text-gray-500">to</span>
-          <input
-            type="datetime-local"
-            class="bg-dark px-1 rounded text-white"
-            aria-label="History end"
-            bind:value={historyEndStr}
-          />
-          <button
-            type="submit"
-            class="px-2 py-0.5 rounded border border-gray-500 hover:bg-gray-700 disabled:opacity-50"
-            disabled={globalData.historyLoading}
+        {#if !chartOnly}
+          <!-- Historical date range: track, depth and graphs for a past window,
+               loaded from the cold store. One compact line. -->
+          <form
+            class="flex items-center gap-1.5 whitespace-nowrap text-xs"
+            onsubmit={(e) => {
+              e.preventDefault();
+              applyHistoryRange();
+            }}
           >
-            {globalData.historyLoading ? "Loading…" : "Load"}
-          </button>
-          {#if globalData.historyRange}
+            <span class="text-gray-400">History</span>
+            <input
+              type="datetime-local"
+              class="hist-input"
+              aria-label="History start"
+              bind:value={historyStartStr}
+            />
+            <span class="text-gray-500">–</span>
+            <input
+              type="datetime-local"
+              class="hist-input"
+              aria-label="History end"
+              bind:value={historyEndStr}
+            />
             <button
-              type="button"
-              class="px-2 py-0.5 rounded border border-amber-500 text-amber-300 hover:bg-gray-700"
-              onclick={exitHistoryRange}
+              type="submit"
+              class="hist-btn border-gray-600 hover:bg-gray-700"
+              disabled={globalData.historyLoading}
             >
-              Back to live
+              {globalData.historyLoading ? "Loading…" : "Load"}
             </button>
-          {/if}
-          {#if globalData.historyError}
-            <span class="text-red-400 text-xs w-full">{globalData.historyError}</span>
-          {/if}
-        </form>
-      {/if}
+            {#if globalData.historyRange}
+              <button
+                type="button"
+                class="hist-btn border-amber-600 text-amber-300 hover:bg-gray-700"
+                onclick={exitHistoryRange}
+              >
+                Live
+              </button>
+            {/if}
+            {#if globalData.historyError}
+              <span class="text-red-400 truncate max-w-[24rem]" title={globalData.historyError}
+                >{globalData.historyError}</span
+              >
+            {/if}
+          </form>
+        {/if}
+      </div>
     </div>
 
     {#if globalData.historyRange && !chartOnly}
@@ -3439,7 +3538,9 @@
         <span>
           History: {formatRange(globalData.historyRange)}
           {#if globalData.historyLoading}
-            · loading from cold storage…
+            · loading from cold storage{globalData.historyProgress
+              ? ` (${globalData.historyProgress.done}/${globalData.historyProgress.total})`
+              : ""}… {globalData.posHistory.length} track points so far
           {:else}
             · {globalData.posHistory.length} track points
           {/if}
@@ -3528,5 +3629,26 @@
   .tank-aggregate {
     border-top: 1px solid rgba(56, 189, 248, 0.35);
     background: rgba(56, 189, 248, 0.04);
+  }
+  /* Historical date-range picker: compact, dark, one line. */
+  .hist-input {
+    background: #1f2937;
+    color: #e5e7eb;
+    border: 1px solid #4b5563;
+    border-radius: 0.25rem;
+    padding: 0 0.25rem;
+    height: 1.5rem;
+    font-size: 0.75rem;
+    color-scheme: dark;
+  }
+  .hist-btn {
+    border-width: 1px;
+    border-radius: 0.25rem;
+    padding: 0 0.5rem;
+    height: 1.5rem;
+    line-height: 1.375rem;
+  }
+  .hist-btn:disabled {
+    opacity: 0.5;
   }
 </style>

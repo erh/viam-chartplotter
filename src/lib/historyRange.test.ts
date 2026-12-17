@@ -8,6 +8,8 @@ import {
   fromLocalInput,
   rangeFromParams,
   writeRangeParams,
+  dayChunks,
+  runPool,
 } from "./historyRange";
 
 const H = 3600 * 1000;
@@ -124,5 +126,49 @@ describe("URL params", () => {
         new URLSearchParams("histStart=2026-12-02T00:00:00Z&histEnd=2026-12-01T00:00:00Z")
       )
     ).toBeNull();
+  });
+});
+
+describe("dayChunks", () => {
+  it("splits at UTC midnight", () => {
+    const c = dayChunks(new Date("2026-12-01T15:45:00Z"), new Date("2026-12-03T06:00:00Z"));
+    expect(c.map((r) => [r.start.toISOString(), r.end.toISOString()])).toEqual([
+      ["2026-12-01T15:45:00.000Z", "2026-12-02T00:00:00.000Z"],
+      ["2026-12-02T00:00:00.000Z", "2026-12-03T00:00:00.000Z"],
+      ["2026-12-03T00:00:00.000Z", "2026-12-03T06:00:00.000Z"],
+    ]);
+  });
+  it("one chunk inside a day, none for an empty range", () => {
+    expect(
+      dayChunks(new Date("2026-12-01T01:00:00Z"), new Date("2026-12-01T02:00:00Z"))
+    ).toHaveLength(1);
+    const t = new Date("2026-12-01T01:00:00Z");
+    expect(dayChunks(t, t)).toHaveLength(0);
+  });
+  it("starting exactly at midnight", () => {
+    const c = dayChunks(new Date("2026-12-01T00:00:00Z"), new Date("2026-12-02T00:00:00Z"));
+    expect(c).toHaveLength(1);
+  });
+});
+
+describe("runPool", () => {
+  it("caps concurrency, keeps order, reports each result", async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const seen: number[] = [];
+    const tasks = [30, 10, 20, 5, 15].map((ms, i) => async () => {
+      inFlight++;
+      peak = Math.max(peak, inFlight);
+      await new Promise((r) => setTimeout(r, ms));
+      inFlight--;
+      if (i === 3) throw new Error("boom");
+      return i;
+    });
+    const res = await runPool(tasks, 3, (i) => seen.push(i));
+    expect(peak).toBe(3);
+    expect(res.slice(0, 3)).toEqual([0, 1, 2]);
+    expect(res[3]).toBeInstanceOf(Error);
+    expect(res[4]).toBe(4);
+    expect(seen.sort()).toEqual([0, 1, 2, 3, 4]);
   });
 });

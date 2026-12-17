@@ -126,3 +126,48 @@ export function formatRange(r: HistoryRange, locale?: string): string {
     });
   return `${fmt(r.start)} – ${fmt(r.end)}`;
 }
+
+// Split [start, end] at UTC midnights. Chunking on UTC days (not local) keeps
+// every bucket size in BUCKET_MINUTES inside one chunk, because the MQL bucket
+// id is built from UTC $hour/$minute — so per-chunk results never share an _id.
+export function dayChunks(start: Date, end: Date): HistoryRange[] {
+  const out: HistoryRange[] = [];
+  let t = start.getTime();
+  const e = end.getTime();
+  while (t < e) {
+    const next = new Date(t);
+    next.setUTCHours(24, 0, 0, 0);
+    const stop = Math.min(next.getTime(), e);
+    out.push({ start: new Date(t), end: new Date(stop) });
+    t = stop;
+  }
+  return out;
+}
+
+// Run async tasks with at most `limit` in flight, calling onResult as each
+// finishes (in completion order). Resolves with results in task order. A task
+// that throws yields its error in that slot instead of rejecting the pool.
+export async function runPool<T>(
+  tasks: (() => Promise<T>)[],
+  limit: number,
+  onResult?: (index: number, result: T | Error) => void
+): Promise<(T | Error)[]> {
+  const results: (T | Error)[] = new Array(tasks.length);
+  let next = 0;
+  async function worker() {
+    while (next < tasks.length) {
+      const i = next++;
+      let r: T | Error;
+      try {
+        r = await tasks[i]();
+      } catch (e) {
+        r = e instanceof Error ? e : new Error(String(e));
+      }
+      results[i] = r;
+      onResult?.(i, r);
+    }
+  }
+  const n = Math.max(1, Math.min(limit, tasks.length));
+  await Promise.all(Array.from({ length: n }, worker));
+  return results;
+}
