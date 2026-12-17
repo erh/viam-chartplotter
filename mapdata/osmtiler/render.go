@@ -725,10 +725,16 @@ func rgba(r, g, b, a uint8) color.Color {
 // overlay (national park / seashore / reserve) rather than actual land cover.
 // Such polygons routinely include large water bodies, so they must not be
 // filled as land — the green would flood the chart's water.
+//
+// leisure=nature_reserve counts even without a boundary tag: it is OSM's other
+// spelling of a protected area, and marine parks are often mapped that way. In
+// the US Virgin Islands, relation 2910732 (bare leisure=nature_reserve) is the
+// Virgin Islands National Park's water — a ring around St John whose inner
+// ring (the island) we don't carve, so it painted all of Pillsbury Sound green.
 func isProtectedAreaOverlay(tags map[string]string) bool {
 	switch tags["boundary"] {
-	case "protected_area", "national_park":
+	case "protected_area", "national_park", "marine_protected_area":
 		return true
 	}
-	return false
+	return tags["leisure"] == "nature_reserve"
 }
