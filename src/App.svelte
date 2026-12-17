@@ -88,9 +88,22 @@
   // so the browser picks up the new build without a manual refresh.
   let serverInstanceID: string | null = null;
 
+  // Consecutive /version failures before we ever got an instance ID. With no
+  // chartplotter module behind the page (`vite dev`, or the app served by
+  // something else) /version never answers, and polling it every 10 s just
+  // fills the console with the browser's own "GET /version 500" lines, which
+  // a catch can't silence. So give up after a few misses; once an ID has been
+  // seen, keep polling through restarts as before.
+  let versionMisses = 0;
+  const VERSION_MAX_MISSES = 3;
+
   async function checkServerVersion() {
     try {
       const resp = await fetch("/version", { cache: "no-store" });
+      if (!resp.ok && serverInstanceID === null && ++versionMisses >= VERSION_MAX_MISSES) {
+        console.log("no /version endpoint (HTTP " + resp.status + "); not polling it");
+        return;
+      }
       if (resp.ok) {
         const data = await resp.json();
         const id = data?.instance;
@@ -104,7 +117,9 @@
         }
       }
     } catch {
-      // Server unreachable (mid-restart). Try again on the next tick.
+      // Server unreachable (mid-restart). Try again on the next tick, unless
+      // it has never answered at all.
+      if (serverInstanceID === null && ++versionMisses >= VERSION_MAX_MISSES) return;
     }
     versionLoopTimeout = setTimeout(checkServerVersion, 10000);
   }
