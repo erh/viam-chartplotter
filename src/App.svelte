@@ -1628,7 +1628,7 @@
     label: string,
     scope: any,
     query: any[],
-    opts: { hot?: boolean; coldFallback?: boolean } = {}
+    opts: { hot?: boolean; coldFallback?: boolean; errors?: string[] } = {}
   ): Promise<any[]> {
     var hot = opts.hot !== false; // default true
     var t0 = performance.now();
@@ -1638,6 +1638,7 @@
       data = await scope.dc.tabularDataByMQL(scope.orgId, query, hot);
     } catch (e: any) {
       console.log(label + ": " + source + " threw:", e?.message || String(e));
+      opts.errors?.push(label + ": " + (e?.message || String(e)));
     }
     if (data.length === 0 && opts.coldFallback && hot) {
       source = "cold";
@@ -1645,6 +1646,7 @@
         data = await scope.dc.tabularDataByMQL(scope.orgId, query, false);
       } catch (e: any) {
         console.log(label + ": cold fallback threw:", e?.message || String(e));
+        opts.errors?.push(label + ": " + (e?.message || String(e)));
       }
     }
     var elapsed = Math.round(performance.now() - t0);
@@ -1758,7 +1760,18 @@
   async function queryTrackWindow(
     t0: Date,
     t1: Date,
-    opts: { hot: boolean; coldFallback: boolean; bucketMinutes: number }
+    opts: {
+      hot: boolean;
+      coldFallback: boolean;
+      bucketMinutes: number;
+      // Collects query errors (the history view shows them instead of
+      // a bare "no data").
+      errors?: string[];
+      // Skip the newest-first pre-sort: any fix in a bucket is fine for a
+      // historical window, and sorting weeks of raw 1 Hz GPS in the cold
+      // store is the expensive part of the query.
+      anyFixPerBucket?: boolean;
+    }
   ): Promise<PositionPoint[]> {
     if (!globalCloudClient) return [];
     const names: string[] = [];
@@ -1776,7 +1789,7 @@
         const built = await buildTabularQuery(
           n,
           [
-            { $sort: { time_received: -1 } },
+            ...(opts.anyFixPerBucket ? [] : [{ $sort: { time_received: -1 } }]),
             {
               $group: {
                 _id: bucketIdConcat(minuteExpr, hourExpr),
@@ -1791,6 +1804,7 @@
         rows = await runTabularQuery("trackWindow[" + n + "]", built.scope, built.query, {
           hot: opts.hot,
           coldFallback: opts.coldFallback,
+          errors: opts.errors,
         });
       } catch (e) {
         console.log("queryTrackWindow failed for", n, e);
@@ -1887,11 +1901,19 @@
 
     const rangeMs = range.end.getTime() - range.start.getTime();
     const trackBucket = bucketMinutesFor(rangeMs, HISTORY_TRACK_POINTS);
+    const trackErrors: string[] = [];
+    const triedNames = [
+      globalConfig.movementSensorForQuery,
+      ...globalConfig.movementSensorAlternates,
+      globalConfig.movementSensorName,
+    ].filter((n, i, a) => n && a.indexOf(n) === i);
     try {
       let track = await queryTrackWindow(range.start, range.end, {
         hot: false,
         coldFallback: false,
         bucketMinutes: trackBucket,
+        errors: trackErrors,
+        anyFixPerBucket: true,
       });
       if (stale()) return;
       // Map draws newest-first like the live posHistory.
@@ -1936,7 +1958,14 @@
       }
 
       if (track.length === 0) {
-        globalData.historyError = "No position data found in the cold store for that range.";
+        globalData.historyError =
+          trackErrors.length > 0
+            ? "Cold-store query failed: " + trackErrors.join("; ")
+            : triedNames.length === 0
+              ? "No GPS / movement sensor found on this machine yet, so there's nothing to query."
+              : "No position data in the cold store for that range (looked for " +
+                triedNames.join(", ") +
+                ").";
       }
     } catch (e: any) {
       if (!stale()) globalData.historyError = e?.message || String(e);
