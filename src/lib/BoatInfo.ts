@@ -3,6 +3,8 @@ export interface PositionPoint {
   lng: number;
   ts: Date;
   depth?: number;
+  // MQL bucket key ("yy-m-d h:mm"), kept where depth is joined on it.
+  _id?: string;
 }
 
 export interface Detection {

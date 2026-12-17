@@ -1,0 +1,128 @@
+import { describe, it, expect } from "vitest";
+import {
+  BUCKET_MINUTES,
+  bucketMinutesFor,
+  bucketExprs,
+  validateRange,
+  toLocalInput,
+  fromLocalInput,
+  rangeFromParams,
+  writeRangeParams,
+} from "./historyRange";
+
+const H = 3600 * 1000;
+const D = 24 * H;
+
+describe("bucketMinutesFor", () => {
+  it("keeps 1-minute buckets when they fit", () => {
+    expect(bucketMinutesFor(2 * H, 10000)).toBe(1);
+    expect(bucketMinutesFor(6 * D, 10000)).toBe(1);
+  });
+
+  it("picks the smallest size that fits the cap", () => {
+    // 24h at 96 buckets → exactly 15 min, matching the live gauge graphs.
+    expect(bucketMinutesFor(D, 96)).toBe(15);
+    // 30 days of track at 10k points → 4.32 min → 5.
+    expect(bucketMinutesFor(30 * D, 10000)).toBe(5);
+    // A week of gauges at 200 buckets → 50.4 min → 60.
+    expect(bucketMinutesFor(7 * D, 200)).toBe(60);
+    // A month of gauges at 200 buckets → 216 min → 240 (4 h).
+    expect(bucketMinutesFor(30 * D, 200)).toBe(240);
+  });
+
+  it("clamps to a day", () => {
+    expect(bucketMinutesFor(5 * 365 * D, 200)).toBe(1440);
+  });
+
+  it("handles zero and negative ranges", () => {
+    expect(bucketMinutesFor(0, 100)).toBe(1);
+    expect(bucketMinutesFor(-5, 100)).toBe(1);
+  });
+
+  it("only returns sizes that tile an hour or a day", () => {
+    for (const m of BUCKET_MINUTES) {
+      if (m <= 60) expect(60 % m).toBe(0);
+      else expect(1440 % m).toBe(0);
+    }
+  });
+});
+
+describe("bucketExprs", () => {
+  it("1 min: plain minute, plain hour", () => {
+    const e = bucketExprs(1);
+    expect(e.hourExpr).toBeNull();
+    expect(e.minuteExpr).toEqual({ $toString: { $minute: "$time_received" } });
+  });
+
+  it("sub-hour: floors the minute", () => {
+    const e = bucketExprs(15);
+    expect(e.hourExpr).toBeNull();
+    expect(JSON.stringify(e.minuteExpr)).toContain('"$multiply":[15');
+  });
+
+  it("hourly: minute pinned to 0, plain hour", () => {
+    const e = bucketExprs(60);
+    expect(e.hourExpr).toBeNull();
+    expect(e.minuteExpr).toBe("0");
+  });
+
+  it("multi-hour: floors the hour", () => {
+    const e = bucketExprs(240);
+    expect(JSON.stringify(e.hourExpr)).toContain('"$multiply":[4');
+    expect(e.minuteExpr).toBe("0");
+  });
+});
+
+describe("validateRange", () => {
+  const now = new Date("2026-12-17T12:00:00Z");
+  it("accepts a past window", () => {
+    expect(
+      validateRange(new Date("2026-12-01T00:00:00Z"), new Date("2026-12-02T00:00:00Z"), now)
+    ).toBeNull();
+  });
+  it("accepts a window ending in the future", () => {
+    expect(
+      validateRange(new Date("2026-12-17T00:00:00Z"), new Date("2026-12-18T00:00:00Z"), now)
+    ).toBeNull();
+  });
+  it("rejects missing, reversed and future windows", () => {
+    expect(validateRange(null, new Date(), now)).toMatch(/start/);
+    expect(validateRange(new Date(), null, now)).toMatch(/end/);
+    const t = new Date("2026-12-01T00:00:00Z");
+    expect(validateRange(t, t, now)).toMatch(/after/);
+    expect(
+      validateRange(new Date("2026-12-20T00:00:00Z"), new Date("2026-12-21T00:00:00Z"), now)
+    ).toMatch(/future/);
+  });
+});
+
+describe("local input round trip", () => {
+  it("formats and parses local time", () => {
+    const d = new Date(2026, 11, 3, 9, 5);
+    expect(toLocalInput(d)).toBe("2026-12-03T09:05");
+    expect(fromLocalInput("2026-12-03T09:05")?.getTime()).toBe(d.getTime());
+    expect(fromLocalInput("")).toBeNull();
+    expect(fromLocalInput("nope")).toBeNull();
+  });
+});
+
+describe("URL params", () => {
+  it("round-trips a range", () => {
+    const p = new URLSearchParams("shortGraph=1");
+    const r = { start: new Date("2026-12-01T00:00:00Z"), end: new Date("2026-12-02T06:30:00Z") };
+    writeRangeParams(p, r);
+    expect(rangeFromParams(p)).toEqual(r);
+    expect(p.get("shortGraph")).toBe("1");
+    writeRangeParams(p, null);
+    expect(p.has("histStart")).toBe(false);
+    expect(rangeFromParams(p)).toBeNull();
+  });
+  it("ignores bad params", () => {
+    expect(rangeFromParams(new URLSearchParams("histStart=x&histEnd=y"))).toBeNull();
+    expect(
+      rangeFromParams(
+        new URLSearchParams("histStart=2026-12-02T00:00:00Z&histEnd=2026-12-01T00:00:00Z")
+      )
+    ).toBeNull();
+  });
+});

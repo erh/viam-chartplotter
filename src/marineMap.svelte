@@ -789,6 +789,7 @@
     zoomModifier,
     boats,
     positionHistorical,
+    fitTrackRequest = 0,
     // $bindable so the in-map layers panel can flip the toggle and the
     // parent (App.svelte) sees the change reactively.
     depthColorTrack = $bindable(false),
@@ -847,6 +848,9 @@
      *  "aircraft" row is shown in the layers panel. */
     adsbConfigured?: boolean;
     positionHistorical?: PositionPoint[];
+    /** Bump to fit the view to positionHistorical (the historical
+     *  date-range view does this after loading a window). */
+    fitTrackRequest?: number;
     depthColorTrack?: boolean;
     /** True when a depth sensor is configured. Gates whether the
      *  "color track by depth" toggle is shown in the layers panel. */
@@ -997,6 +1001,26 @@
       .filter((l) => l.name === "ais" || l.name === "ais-track" || l.name === "ais-web")
       .map((l) => l.on);
     updateFromData();
+  });
+
+  // Fit the view to the boat's track when the parent asks (a historical
+  // date range just loaded). Stops auto-centering on the live boat, the same
+  // as a manual pan, so the window stays in view.
+  let lastFitTrackRequest = 0;
+  $effect(() => {
+    const req = fitTrackRequest;
+    if (!req || req === lastFitTrackRequest) return;
+    const track = untrack(() => positionHistorical);
+    if (!mapGlobal.view || !track || track.length === 0) return;
+    lastFitTrackRequest = req;
+    const coords = track.filter((p) => isValidCoordinate(p.lat, p.lng)).map((p) => [p.lng, p.lat]);
+    if (coords.length === 0) return;
+    inPanMode = true;
+    mapGlobal.view.fit(boundingExtent(coords), {
+      padding: [80, 80, 80, 80],
+      duration: 500,
+      maxZoom: 15,
+    });
   });
 
   // Redraw the display-only saved-route previews whenever the prop changes.
@@ -1513,7 +1537,11 @@
       for (const p of positionHistorical) {
         if (p.depth !== undefined) depthCount++;
       }
-      const posKey = positionHistorical.length + "-" + depthCount;
+      // The end timestamps too: a historical date-range load can swap in a
+      // different track that happens to have the same length.
+      const firstTs = positionHistorical[0]?.ts?.getTime?.() ?? "";
+      const lastTs = positionHistorical[positionHistorical.length - 1]?.ts?.getTime?.() ?? "";
+      const posKey = positionHistorical.length + "-" + depthCount + "-" + firstTs + "-" + lastTs;
       if (mapInternalState.lastPosHistoricalKey !== posKey) {
         clearHistoricalTrackFeatures("myBoat");
         mapInternalState.lastPosHistoricalKey = posKey;

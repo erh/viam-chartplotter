@@ -28,6 +28,17 @@
   import RoutesPanel from "./lib/RoutesPanel.svelte";
   import BaseControl from "./lib/BaseControl.svelte";
   import {
+    bucketExprs,
+    bucketMinutesFor,
+    formatRange,
+    fromLocalInput,
+    rangeFromParams,
+    toLocalInput,
+    validateRange,
+    writeRangeParams,
+    type HistoryRange,
+  } from "./lib/historyRange";
+  import {
     activeRouteFromGoal,
     latLngWaypoint,
     routeUpdate,
@@ -181,6 +192,17 @@
       typeof window !== "undefined" &&
       new URLSearchParams(window.location.search).get("shortGraph") === "1",
     hideDataPanel: getCookie("hideDataPanel") === "1",
+    // Historical date range view. When set, the map track (+ depth) and the
+    // gauge / sea-temp graphs show this window, loaded from the cold store,
+    // and the live history polls leave them alone. Null = live view.
+    // Seeded from ?histStart=&histEnd= so a view can be bookmarked.
+    historyRange: (typeof window !== "undefined"
+      ? rangeFromParams(new URLSearchParams(window.location.search))
+      : null) as HistoryRange | null,
+    historyLoading: false,
+    historyError: null as string | null,
+    // Bumped after a range loads so MarineMap fits the view to the track.
+    historyFitRequest: 0,
   });
 
   const SETTINGS_COOKIE_OPTS = { expires: 365, sameSite: "lax" as const, path: "/" };
@@ -1433,6 +1455,8 @@
         }
 
         globalCloudClient = await VIAM.createViamClient(opts);
+        // Opened with ?histStart/histEnd: load that window now that we can.
+        if (globalData.historyRange) loadHistoryRange();
       } catch (error) {
         console.log("cannot connect to cloud: " + error);
       }
@@ -1553,7 +1577,9 @@
   // hour:minute and use the resulting string as the chart's _id key.
   // `minuteExpr` lets a caller swap in a coarser minute term (e.g.
   // 15-minute buckets) without rebuilding the surrounding $concat.
-  function bucketIdConcat(minuteExpr?: any) {
+  // `hourExpr` does the same for the hour term (multi-hour buckets in the
+  // historical date-range view; see lib/historyRange.ts).
+  function bucketIdConcat(minuteExpr?: any, hourExpr?: any) {
     return {
       $concat: [
         { $toString: { $substr: [{ $year: "$time_received" }, 2, -1] } },
@@ -1562,7 +1588,7 @@
         "-",
         { $toString: { $dayOfMonth: "$time_received" } },
         " ",
-        { $toString: { $hour: "$time_received" } },
+        hourExpr ?? { $toString: { $hour: "$time_received" } },
         ":",
         minuteExpr ?? { $toString: { $minute: "$time_received" } },
       ],
@@ -1666,6 +1692,31 @@
     return runTabularQuery("gauge[" + g + "]", built.scope, built.query);
   }
 
+  // Gauge history for an explicit historical window, from the cold store.
+  // Bucket size scales with the window so the sparkline stays ~HISTORY_GRAPH_BUCKETS
+  // wide whether the window is an afternoon or a season.
+  async function gaugeWindowMQL(g: string, range: HistoryRange) {
+    var { hourExpr, minuteExpr } = bucketExprs(
+      bucketMinutesFor(range.end.getTime() - range.start.getTime(), HISTORY_GRAPH_BUCKETS)
+    );
+    var built = await buildTabularQuery(
+      g,
+      [
+        {
+          $group: {
+            _id: bucketIdConcat(minuteExpr, hourExpr),
+            ts: { $min: "$time_received" },
+            min: { $min: "$data.readings.Level" },
+            max: { $max: "$data.readings.Level" },
+          },
+        },
+        { $sort: { ts: 1 } },
+      ],
+      { startTime: range.start, endTime: range.end }
+    );
+    return runTabularQuery("gaugeWindow[" + g + "]", built.scope, built.query, { hot: false });
+  }
+
   async function positionHistoryMQL(dc, startTime) {
     if (globalConfig.movementSensorForQuery != "") {
       var res = await positionHistoryMQLNamed(dc, startTime, globalConfig.movementSensorForQuery);
@@ -1694,17 +1745,31 @@
   // movement-sensor name + alternates. Returns [] if nothing is connected or
   // no data is found.
   async function fetchTrackWindow(t0: Date, t1: Date): Promise<PositionPoint[]> {
+    // The hot store only retains ~recent data; if the window's most-recent edge
+    // is older than 2 days it won't be there, so query cold directly. For newer
+    // windows query hot but fall back to cold if it comes back empty (the tail
+    // of the window may already have aged out).
+    const hot = t1.getTime() >= Date.now() - 2 * 24 * 3600 * 1000;
+    return queryTrackWindow(t0, t1, { hot, coldFallback: true, bucketMinutes: 1 });
+  }
+
+  // Shared by fetchTrackWindow (Routes panel) and the historical date-range
+  // view. Points keep the MQL bucket _id so the depth join can match them.
+  async function queryTrackWindow(
+    t0: Date,
+    t1: Date,
+    opts: { hot: boolean; coldFallback: boolean; bucketMinutes: number }
+  ): Promise<PositionPoint[]> {
     if (!globalCloudClient) return [];
     const names: string[] = [];
     if (globalConfig.movementSensorForQuery) names.push(globalConfig.movementSensorForQuery);
     for (const n of globalConfig.movementSensorAlternates) {
       if (!names.includes(n)) names.push(n);
     }
-    // The hot store only retains ~recent data; if the window's most-recent edge
-    // is older than 2 days it won't be there, so query cold directly. For newer
-    // windows query hot but fall back to cold if it comes back empty (the tail
-    // of the window may already have aged out).
-    const hot = t1.getTime() >= Date.now() - 2 * 24 * 3600 * 1000;
+    if (globalConfig.movementSensorName && !names.includes(globalConfig.movementSensorName)) {
+      names.push(globalConfig.movementSensorName);
+    }
+    const { hourExpr, minuteExpr } = bucketExprs(opts.bucketMinutes);
     for (const n of names) {
       let rows: any[] = [];
       try {
@@ -1714,7 +1779,7 @@
             { $sort: { time_received: -1 } },
             {
               $group: {
-                _id: bucketIdConcat(),
+                _id: bucketIdConcat(minuteExpr, hourExpr),
                 ts: { $min: "$time_received" },
                 pos: { $first: "$data" },
               },
@@ -1724,11 +1789,11 @@
           { methodName: "Position", startTime: t0, endTime: t1 }
         );
         rows = await runTabularQuery("trackWindow[" + n + "]", built.scope, built.query, {
-          hot,
-          coldFallback: true,
+          hot: opts.hot,
+          coldFallback: opts.coldFallback,
         });
       } catch (e) {
-        console.log("fetchTrackWindow failed for", n, e);
+        console.log("queryTrackWindow failed for", n, e);
         continue;
       }
       if (rows.length === 0) continue;
@@ -1747,11 +1812,137 @@
           const lat = raw?.pos?.coordinate?.latitude;
           const lng = raw?.pos?.coordinate?.longitude;
           if (typeof lat !== "number" || typeof lng !== "number" || !ts) return null;
-          return { lat, lng, ts } as PositionPoint;
+          return { _id: raw._id, lat, lng, ts } as PositionPoint;
         })
         .filter((p): p is PositionPoint => p !== null);
     }
     return [];
+  }
+
+  // ---- Historical date-range view ----------------------------------------
+
+  // Upper bounds on points per window. The track is drawn as one OL feature
+  // per segment, so cap it near the live view's 7-day / 1-minute ceiling;
+  // graphs are a few hundred px wide.
+  const HISTORY_TRACK_POINTS = 10000;
+  const HISTORY_GRAPH_BUCKETS = 200;
+
+  let historyStartStr = $state(
+    toLocalInput(globalData.historyRange?.start ?? new Date(Date.now() - 7 * 24 * 3600 * 1000))
+  );
+  let historyEndStr = $state(toLocalInput(globalData.historyRange?.end ?? new Date()));
+  // Guards against an older load landing after a newer one.
+  let historyLoadSeq = 0;
+
+  function syncHistoryUrl(range: HistoryRange | null) {
+    var url = new URL(window.location.href);
+    writeRangeParams(url.searchParams, range);
+    window.history.replaceState({}, "", url);
+  }
+
+  function applyHistoryRange() {
+    const start = fromLocalInput(historyStartStr);
+    const end = fromLocalInput(historyEndStr);
+    const err = validateRange(start, end);
+    if (err) {
+      globalData.historyError = err;
+      return;
+    }
+    globalData.historyRange = { start: start!, end: end! };
+    syncHistoryUrl(globalData.historyRange);
+    loadHistoryRange();
+  }
+
+  function exitHistoryRange() {
+    historyLoadSeq++;
+    globalData.historyRange = null;
+    globalData.historyLoading = false;
+    globalData.historyError = null;
+    syncHistoryUrl(null);
+    // Let the live polls repopulate everything on their next tick.
+    globalData.posHistory = [];
+    globalData.posHistoryLastCheck = 0;
+    globalData.gaugesToHistorical = {};
+    globalData.seaTempHistorical = null;
+  }
+
+  // Load the active range's track, depth, gauge and sea-temp history from the
+  // cold store. Called on Apply and once the cloud client first connects when
+  // the page opened with ?histStart/histEnd.
+  async function loadHistoryRange() {
+    const range = globalData.historyRange;
+    if (!range) return;
+    if (!globalCloudClient) {
+      // updateCloudDataAndLoop calls back in once the client exists.
+      globalData.historyLoading = true;
+      return;
+    }
+    const seq = ++historyLoadSeq;
+    const stale = () => seq !== historyLoadSeq || globalData.historyRange !== range;
+    globalData.historyLoading = true;
+    globalData.historyError = null;
+    globalData.posHistory = [];
+    globalData.gaugesToHistorical = {};
+    globalData.seaTempHistorical = null;
+
+    const rangeMs = range.end.getTime() - range.start.getTime();
+    const trackBucket = bucketMinutesFor(rangeMs, HISTORY_TRACK_POINTS);
+    try {
+      let track = await queryTrackWindow(range.start, range.end, {
+        hot: false,
+        coldFallback: false,
+        bucketMinutes: trackBucket,
+      });
+      if (stale()) return;
+      // Map draws newest-first like the live posHistory.
+      track = track.reverse();
+      globalData.posHistory = track;
+      if (track.length > 0) globalData.historyFitRequest++;
+
+      if (track.length > 0 && globalConfig.depthSensorName) {
+        try {
+          const depth = await depthWindowMQL(range, trackBucket);
+          if (stale()) return;
+          const lookup: Record<string, number> = {};
+          for (const d of depth) {
+            if (typeof d.depth === "number") lookup[d._id] = d.depth * 3.28084; // feet
+          }
+          globalData.posHistory = track.map((p) =>
+            p._id && lookup[p._id] !== undefined ? { ...p, depth: lookup[p._id] } : p
+          );
+        } catch (e) {
+          console.log("history: depth failed", e);
+        }
+      }
+
+      for (const g in globalData.gauges) {
+        try {
+          const data = await gaugeWindowMQL(g, range);
+          if (stale()) return;
+          globalData.gaugesToHistorical[g] = { ts: new Date(), data };
+        } catch (e) {
+          console.log("history: gauge " + g + " failed", e);
+        }
+      }
+
+      if (globalConfig.seatempSensorName) {
+        try {
+          const data = await seaTempWindowMQL(range);
+          if (stale()) return;
+          globalData.seaTempHistorical = { ts: new Date(), data };
+        } catch (e) {
+          console.log("history: sea temp failed", e);
+        }
+      }
+
+      if (track.length === 0) {
+        globalData.historyError = "No position data found in the cold store for that range.";
+      }
+    } catch (e: any) {
+      if (!stale()) globalData.historyError = e?.message || String(e);
+    } finally {
+      if (!stale()) globalData.historyLoading = false;
+    }
   }
 
   function findComponentStatus(n) {
@@ -1953,6 +2144,52 @@
     return runTabularQuery("depth", built.scope, built.query);
   }
 
+  // Depth for a historical window, bucketed like the track so the two join
+  // on _id. Cold store only (see loadHistoryRange).
+  async function depthWindowMQL(range: HistoryRange, bucketMinutes: number) {
+    const { hourExpr, minuteExpr } = bucketExprs(bucketMinutes);
+    var built = await buildTabularQuery(
+      globalConfig.depthSensorName,
+      [
+        { $sort: { time_received: -1 } },
+        {
+          $group: {
+            _id: bucketIdConcat(minuteExpr, hourExpr),
+            ts: { $min: "$time_received" },
+            depth: { $first: "$data.readings.Depth" },
+          },
+        },
+      ],
+      { startTime: range.start, endTime: range.end }
+    );
+    return runTabularQuery("depthWindow", built.scope, built.query, { hot: false });
+  }
+
+  // Sea temp for a historical window, same row shape as seaTempHistoryMQL.
+  async function seaTempWindowMQL(range: HistoryRange) {
+    const { hourExpr, minuteExpr } = bucketExprs(
+      bucketMinutesFor(range.end.getTime() - range.start.getTime(), HISTORY_GRAPH_BUCKETS)
+    );
+    var built = await buildTabularQuery(
+      globalConfig.seatempSensorName,
+      [
+        {
+          $group: {
+            _id: bucketIdConcat(minuteExpr, hourExpr),
+            ts: { $min: "$time_received" },
+            tempC: { $avg: "$data.readings.Temperature" },
+          },
+        },
+        { $sort: { ts: 1 } },
+      ],
+      { startTime: range.start, endTime: range.end }
+    );
+    var data = await runTabularQuery("seatempWindow", built.scope, built.query, { hot: false });
+    return data
+      .filter((d) => typeof d.tempC === "number" && !isNaN(d.tempC))
+      .map((d) => ({ _id: d._id, ts: d.ts, temp: 32 + d.tempC * 1.8 }));
+  }
+
   // 24h history at 15-min resolution → 96 points. Returns rows of
   // {_id, ts, temp} where temp is degrees Fahrenheit, matching the
   // unit used for the live readout. Hot is tried first; cold is the
@@ -2057,6 +2294,9 @@
       data = data.slice(-MAX_HISTORY_POINTS);
     }
 
+    // A history range was applied while this live fetch was in flight.
+    if (globalData.historyRange) return;
+
     // Publish the track before the depth join so the line shows even if
     // the depth query is slow or fails.
     globalData.posHistory = data;
@@ -2071,6 +2311,7 @@
           depthData.forEach((d) => {
             depthLookup[d._id] = d.depth * 3.28084; // convert to feet
           });
+          if (globalData.historyRange) return;
           globalData.posHistory = data.map((p) =>
             p._id && depthLookup[p._id] !== undefined ? { ...p, depth: depthLookup[p._id] } : p
           );
@@ -2082,6 +2323,10 @@
   }
 
   async function updateGaugeGraphs(dc, robotName) {
+    // A historical date range owns the track and graphs until the user goes
+    // back to live; loadHistoryRange fills them once.
+    if (globalData.historyRange) return;
+
     var positionStartTime = new Date(new Date() - 86400 * 1000);
     updatePositionHistory(dc, robotName, positionStartTime);
 
@@ -2108,6 +2353,7 @@
           " points"
       );
 
+      if (globalData.historyRange) return;
       h = { ts: new Date(), data: data };
       globalData.gaugesToHistorical[g] = h;
     }
@@ -2119,6 +2365,7 @@
       var st = globalData.seaTempHistorical;
       if (!st || new Date() - st.ts >= 60000) {
         var seaTempData = await seaTempHistoryMQL(dc, gaugeStartTime);
+        if (globalData.historyRange) return;
         globalData.seaTempHistorical = { ts: new Date(), data: seaTempData };
       }
     }
@@ -2133,7 +2380,7 @@
       url.searchParams.delete("shortGraph");
     }
     window.history.replaceState({}, "", url);
-    globalData.gaugesToHistorical = {};
+    if (!globalData.historyRange) globalData.gaugesToHistorical = {};
   }
 
   async function connect(): VIAM.RobotClient {
@@ -2652,6 +2899,7 @@
       aircraft={globalData.aircraft}
       adsbConfigured={globalConfig.adsbSensorName !== ""}
       positionHistorical={globalData.posHistory}
+      fitTrackRequest={globalData.historyFitRequest}
       {onBoatPopupOpen}
       bind:aisTracksNeeded={globalData.aisTracksNeeded}
       bind:depthColorTrack={globalData.showDepthOnTrack}
@@ -3064,16 +3312,82 @@
         {#if globalConfig.vicPowerNames.length > 0}
           <a href="#yacht-details" class="text-blue-400 hover:underline">Yacht Details →</a>
         {/if}
-        <label class="flex items-center gap-2 cursor-pointer">
+        <label
+          class="flex items-center gap-2 cursor-pointer"
+          class:opacity-50={globalData.historyRange}
+        >
           <input
             type="checkbox"
             checked={globalData.shortGraphRange}
             onchange={toggleShortGraphRange}
+            disabled={!!globalData.historyRange}
           />
           <span>show last 4 hours in graphs</span>
         </label>
       </div>
+      {#if !chartOnly}
+        <!-- Historical date range: track, depth and graphs for a past window,
+             loaded from the cold store. -->
+        <form
+          class="flex items-center gap-2 flex-wrap"
+          onsubmit={(e) => {
+            e.preventDefault();
+            applyHistoryRange();
+          }}
+        >
+          <span class="text-gray-300">History</span>
+          <input
+            type="datetime-local"
+            class="bg-dark px-1 rounded text-white"
+            aria-label="History start"
+            bind:value={historyStartStr}
+          />
+          <span class="text-gray-500">to</span>
+          <input
+            type="datetime-local"
+            class="bg-dark px-1 rounded text-white"
+            aria-label="History end"
+            bind:value={historyEndStr}
+          />
+          <button
+            type="submit"
+            class="px-2 py-0.5 rounded border border-gray-500 hover:bg-gray-700 disabled:opacity-50"
+            disabled={globalData.historyLoading}
+          >
+            {globalData.historyLoading ? "Loading…" : "Load"}
+          </button>
+          {#if globalData.historyRange}
+            <button
+              type="button"
+              class="px-2 py-0.5 rounded border border-amber-500 text-amber-300 hover:bg-gray-700"
+              onclick={exitHistoryRange}
+            >
+              Back to live
+            </button>
+          {/if}
+          {#if globalData.historyError}
+            <span class="text-red-400 text-xs w-full">{globalData.historyError}</span>
+          {/if}
+        </form>
+      {/if}
     </div>
+
+    {#if globalData.historyRange && !chartOnly}
+      <div
+        class="fixed top-2 left-1/2 -translate-x-1/2 z-[10000] flex items-center gap-2 px-3 py-1 rounded text-sm bg-amber-900 bg-opacity-90 border border-amber-500 text-amber-100"
+        role="status"
+      >
+        <span>
+          History: {formatRange(globalData.historyRange)}
+          {#if globalData.historyLoading}
+            · loading from cold storage…
+          {:else}
+            · {globalData.posHistory.length} track points
+          {/if}
+        </span>
+        <button class="underline hover:text-white" onclick={exitHistoryRange}>Back to live</button>
+      </div>
+    {/if}
 
     <button
       onclick={toggleFullscreen}
