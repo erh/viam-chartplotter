@@ -1281,7 +1281,10 @@ const ENCRenderRulesVersion = 25
 // v25: overview band (z7..z11) draws only motorway/trunk/primary roads, and
 // only motorways keep their route shield — suburban tiles were buried in
 // CR/NJ/US shield boxes and a secondary-road mesh.
-const OSMRenderRulesVersion = 25
+// v26: leisure=nature_reserve polygons are protected-area overlays too (no
+// fill) — a marine reserve tagged only that way flooded the water around St
+// John, USVI green.
+const OSMRenderRulesVersion = 26
 
 func (s RenderStyle) String() string {
 	if s == StyleECDIS {
