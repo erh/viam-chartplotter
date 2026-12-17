@@ -1811,8 +1811,7 @@
         continue;
       }
       if (rows.length === 0) continue;
-      if (!globalConfig.movementSensorForQuery) globalConfig.movementSensorForQuery = n;
-      return rows
+      const points = rows
         .map((raw) => {
           let ts: Date | undefined;
           if (raw.ts instanceof Date) {
@@ -1823,12 +1822,24 @@
           } else if (typeof raw.ts === "number") {
             ts = new Date(raw.ts);
           }
-          const lat = raw?.pos?.coordinate?.latitude;
-          const lng = raw?.pos?.coordinate?.longitude;
-          if (typeof lat !== "number" || typeof lng !== "number" || !ts) return null;
+          const coord = raw?.pos?.coordinate ?? raw?.pos?.position ?? raw?.pos;
+          const lat = Number(coord?.latitude ?? coord?.lat);
+          const lng = Number(coord?.longitude ?? coord?.lng);
+          if (!Number.isFinite(lat) || !Number.isFinite(lng) || !ts) return null;
           return { _id: raw._id, lat, lng, ts } as PositionPoint;
         })
         .filter((p): p is PositionPoint => p !== null);
+      if (points.length === 0) {
+        // Rows came back but none parsed: report the shape so it can be fixed.
+        const sample = JSON.stringify(rows[0]).slice(0, 400);
+        console.log("queryTrackWindow: unparseable rows for", n, rows[0]);
+        opts.errors?.push(
+          n + ": " + rows.length + " rows but no lat/lng in them; first row " + sample
+        );
+        continue;
+      }
+      if (!globalConfig.movementSensorForQuery) globalConfig.movementSensorForQuery = n;
+      return points;
     }
     return [];
   }
@@ -1916,6 +1927,20 @@
         anyFixPerBucket: true,
       });
       if (stale()) return;
+      let fromRecentStore = false;
+      if (track.length === 0 && trackErrors.length === 0) {
+        // Cold came back empty. Ask the recent (hot) store too: if it has
+        // the tail of the window, the query is fine and cold is the gap.
+        track = await queryTrackWindow(range.start, range.end, {
+          hot: true,
+          coldFallback: false,
+          bucketMinutes: trackBucket,
+          errors: trackErrors,
+          anyFixPerBucket: true,
+        });
+        if (stale()) return;
+        fromRecentStore = track.length > 0;
+      }
       // Map draws newest-first like the live posHistory.
       track = track.reverse();
       globalData.posHistory = track;
@@ -1957,10 +1982,15 @@
         }
       }
 
-      if (track.length === 0) {
+      if (fromRecentStore) {
+        globalData.historyError =
+          "The cold store returned no positions for this range; showing what the recent store still has (" +
+          track.length +
+          " points).";
+      } else if (track.length === 0) {
         globalData.historyError =
           trackErrors.length > 0
-            ? "Cold-store query failed: " + trackErrors.join("; ")
+            ? "Cold-store track problem: " + trackErrors.join("; ")
             : triedNames.length === 0
               ? "No GPS / movement sensor found on this machine yet, so there's nothing to query."
               : "No position data in the cold store for that range (looked for " +
