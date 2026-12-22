@@ -298,6 +298,7 @@ light up the display API for good.
 | `GET /api/info` | which endpoints are configured + camera names |
 | `GET /api/state` | `{lat, lng, sog_kn, heading_deg, cog_deg, depth_ft, ts}` |
 | `GET /api/route` | `{destination_lat/lng, distance_to_waypoint_m, closing_velocity_m_s, waypoints[], nav_state, nav_route_name, nav_distance_remaining_m}` — `waypoints` are the nav goal's remaining waypoints (`id` = index in the goal's route) |
+| `GET /api/anchor` | the [`anchor-alarm`](#anchor-alarm) sensor's readings; needs no attribute here |
 | `GET /api/track` | own-boat track `{points: [{lat, lng, ts}]}`, oldest first — sampled every 10 s in memory (24 h kept), seeded on start with captured position history from the Viam data API when the machine has cloud credentials |
 | `GET /api/camera/{name}.jpg` | latest still frame from the named camera |
 
@@ -636,9 +637,10 @@ An explicit GeoJSON polygon, shown each summer:
 ## anchor-alarm
 
 `erh:viam-chartplotter:anchor-alarm` — a sensor that watches the boat against a
-dropped anchor. Set the anchor from the chartplotter web app: the anchor button
-in the left toolbar opens a card to drop it at the boat or at a point on the
-chart, change the radius, and turn it off. The watch runs on the boat, so it
+dropped anchor. Set the anchor from the web app (anchor button in the left
+toolbar) or the mobile app (More menu): drop it at the boat or at a point on the
+chart, change the radius, and turn it off. The Apple TV app shows it but can't
+change it. The watch runs on the boat, so it
 carries on with the app closed and survives restarts.
 
 | attribute | type | default | description |
@@ -649,7 +651,7 @@ carries on with the app closed and survives restarts.
 | `gps_timeout_s` | float | 60 | how long the GPS may be missing before that raises the alarm too |
 | `data_path` | string | user cache dir | JSON file that keeps the anchor across restarts |
 
-Name it `anchor-alarm`: the app finds it by a name ending in that.
+Name it `anchor-alarm`: the web and mobile apps find it by a name ending in that.
 
 The radius is measured to the GPS antenna, so allow for the rode let out plus
 the distance from the bow to the antenna.

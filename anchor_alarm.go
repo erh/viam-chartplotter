@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pkg/errors"
@@ -201,6 +202,10 @@ func (w *anchorWatch) readings(now time.Time) map[string]interface{} {
 	return out
 }
 
+// currentAnchorAlarm is the machine's anchor alarm, for the display API
+// (displayapi.go): a separate resource in the same module process.
+var currentAnchorAlarm atomic.Pointer[anchorAlarm]
+
 // anchorAlarm polls the movement sensor and keeps an anchorWatch current.
 type anchorAlarm struct {
 	resource.AlwaysRebuild
@@ -261,6 +266,7 @@ func newAnchorAlarm(
 	pollCtx, cancel := context.WithCancel(context.Background())
 	a.cancel = cancel
 	go a.poll(pollCtx)
+	currentAnchorAlarm.Store(a)
 	return a, nil
 }
 
@@ -323,6 +329,7 @@ func (a *anchorAlarm) Status(ctx context.Context) (map[string]interface{}, error
 }
 
 func (a *anchorAlarm) Close(ctx context.Context) error {
+	currentAnchorAlarm.CompareAndSwap(a, nil)
 	a.cancel()
 	<-a.done
 	return nil

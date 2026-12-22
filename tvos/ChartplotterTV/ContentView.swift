@@ -189,7 +189,7 @@ struct ChartScreen: View {
             } else {
                 ChartMapView(
                     baseURL: baseURL, state: client.state, route: client.route,
-                    track: client.track, isPanning: $isPanning
+                    track: client.track, anchor: client.anchor, isPanning: $isPanning
                 )
                 .ignoresSafeArea()
             }
@@ -230,7 +230,7 @@ struct ChartScreen: View {
                         Spacer()
                         ChartMapView(
                             baseURL: baseURL, state: client.state, route: client.route,
-                            track: client.track, isPanning: .constant(false)
+                            track: client.track, anchor: client.anchor, isPanning: .constant(false)
                         )
                         .frame(width: 560, height: 315)
                         .clipShape(RoundedRectangle(cornerRadius: 14))
@@ -286,6 +286,18 @@ struct ChartScreen: View {
                 }
             }
             .padding(24)
+            }
+            // Above everything, in both layouts and every display mode.
+            if let anchor = client.anchor, anchor.alarm {
+                Text(anchor.alarmText)
+                    .font(.title2.bold())
+                    .padding(.horizontal, 32)
+                    .padding(.vertical, 18)
+                    .background(.red, in: RoundedRectangle(cornerRadius: 14))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 140)
+                    .allowsHitTesting(false)
             }
             if client.isOffline {
                 VStack {
@@ -499,6 +511,14 @@ struct ChartScreen: View {
                     panelDivider
                     row("WPTS", "\(wpCount)")
                 }
+            }
+            if let anchor = client.anchor, anchor.armed, let radius = anchor.radiusM {
+                panelDivider
+                sectionHeader("Anchor", color: anchor.alarm ? .red : .yellow)
+                if let d = anchor.distanceM {
+                    row("Dist", AnchorStatus.feet(d))
+                }
+                row("Limit", AnchorStatus.feet(radius))
             }
             // Boat nav system's own active waypoint (green line). A
             // different route from the one above, so its own block.

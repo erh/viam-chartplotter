@@ -9,6 +9,7 @@ package vc
 //	GET /api/info               what's configured (capability probe)
 //	GET /api/state              position / heading / SOG / depth
 //	GET /api/route              nav-system route + nav-service waypoints
+//	GET /api/anchor             the anchor alarm's readings
 //	GET /api/track              recent own-boat track (in-memory, 24h)
 //	GET /api/camera/{name}.jpg  latest frame from the named camera
 //
@@ -393,6 +394,7 @@ func (a *DisplayAPI) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/info", a.handleInfo)
 	mux.HandleFunc("GET /api/state", a.handleState)
 	mux.HandleFunc("GET /api/route", a.handleRoute)
+	mux.HandleFunc("GET /api/anchor", a.handleAnchor)
 	mux.HandleFunc("GET /api/track", a.handleTrack)
 	mux.HandleFunc("GET /api/camera/{name}", a.handleCamera)
 }
@@ -784,6 +786,22 @@ func (a *DisplayAPI) recordTrackPoint(p trackPoint) {
 	if drop > 0 {
 		a.track = a.track[drop:]
 	}
+}
+
+// handleAnchor returns the anchor alarm's readings as they are. It needs no
+// config: the alarm is found in this process.
+func (a *DisplayAPI) handleAnchor(w http.ResponseWriter, r *http.Request) {
+	alarm := currentAnchorAlarm.Load()
+	if alarm == nil {
+		writeAPIJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "no anchor-alarm configured"})
+		return
+	}
+	readings, err := alarm.Readings(r.Context(), nil)
+	if err != nil {
+		writeAPIJSON(w, http.StatusBadGateway, map[string]any{"error": "anchor alarm: " + err.Error()})
+		return
+	}
+	writeAPIJSON(w, http.StatusOK, readings)
 }
 
 // handleTrack returns the recorded own-boat track, oldest first.
