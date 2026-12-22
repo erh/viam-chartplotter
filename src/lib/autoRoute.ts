@@ -7,6 +7,7 @@
 // routes, prefer the one that stays that deep. Leave either blank and the
 // server uses the boat's configured draft.
 
+import { chartApiBase } from "./chartServer";
 import type { LatLng } from "./simplify";
 
 export interface AutoRouteRequest {
@@ -81,23 +82,6 @@ export function autoRouteUrl(base: string, req: AutoRouteRequest): string {
   return `${base}/noaa-enc/autoroute?${p.toString()}`;
 }
 
-/**
- * Where the JSON chart APIs live: our own origin, always.
- *
- * The server that served this app either has the chart database attached or
- * forwards these endpoints to the one that does (Go: render/proxy.go), so the
- * client needs to know neither which is which nor how to reach the chart
- * server — a browser on a boat whose uplink only reaches the module still
- * routes and searches. It also keeps these fetch()es same-origin, so they
- * don't depend on the far end sending CORS headers.
- *
- * Map tiles still go straight to the tile server (marineMap.svelte reads
- * /app-config for that), so we don't relay megabytes of PNG through the boat.
- */
-export function apiBase(): string {
-  return "";
-}
-
 export interface OptimizeRequest {
   waypoints: LatLng[];
   safeDepthFt?: number;
@@ -121,7 +105,7 @@ export interface OptimizeRequest {
  * can show what the optimisation cost or saved.
  */
 export async function optimizeRoute(req: OptimizeRequest): Promise<AutoRouteResult> {
-  const base = apiBase();
+  const base = await chartApiBase();
   const resp = await fetch(`${base}/noaa-enc/optimize`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -161,7 +145,7 @@ export async function optimizeRoute(req: OptimizeRequest): Promise<AutoRouteResu
  * verbatim, since it names the depth that made it impossible.
  */
 export async function planAutoRoute(req: AutoRouteRequest): Promise<AutoRouteResult> {
-  const base = apiBase();
+  const base = await chartApiBase();
   const resp = await fetch(autoRouteUrl(base, req));
   if (!resp.ok) {
     let msg = `auto-route failed (${resp.status})`;
