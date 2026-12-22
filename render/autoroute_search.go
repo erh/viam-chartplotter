@@ -132,6 +132,31 @@ func (g *navGrid) findPath(start, goal int) []int {
 	return nil
 }
 
+// reachesEdge reports whether open water connects a cell to the edge of the
+// grid. It steps to all 8 neighbours without findPath's corner checks, so it
+// may say yes where a boat could not quite get through, never the reverse.
+func (g *navGrid) reachesEdge(start int) bool {
+	seen := make([]bool, g.nx*g.ny)
+	seen[start] = true
+	stack := []int{start}
+	for len(stack) > 0 {
+		cur := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		cx, cy := cur%g.nx, cur/g.nx
+		if cx == 0 || cy == 0 || cx == g.nx-1 || cy == g.ny-1 {
+			return true
+		}
+		for _, o := range neighbourOffsets[:8] {
+			nb := (cy+o[1])*g.nx + cx + o[0]
+			if !seen[nb] && g.passable(nb) {
+				seen[nb] = true
+				stack = append(stack, nb)
+			}
+		}
+	}
+	return false
+}
+
 func reconstruct(came []int32, start, goal int) []int {
 	path := []int{goal}
 	for cur := goal; cur != start; {

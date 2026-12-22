@@ -91,7 +91,8 @@ type AutoRouteOptions struct {
 
 	// CorridorPadM widens the search box around the straight line between the
 	// endpoints; it is how far off the rhumb line the router may wander to get
-	// round a headland. Defaults to 40% of the direct distance, floored at 1 nm.
+	// round a headland. Defaults to 40% of the direct distance, floored at 1 nm,
+	// and widened when that finds no route (see widenCorridor).
 	CorridorPadM float64
 	// MaxCellM is the coarsest grid cell the router will plan on. The grid
 	// covers the whole search corridor with a bounded number of cells, so cell
@@ -547,6 +548,11 @@ func autoRouteClasses(opts AutoRouteOptions) []string {
 // ErrNoRoute is returned when no safe path exists between the two points
 // within the search corridor.
 var ErrNoRoute = errors.New("no safe route found")
+
+// errCorridorTooNarrow is the ErrNoRoute whose cause may be the search box
+// rather than the water: both ends reach open water at the box's edge, so a way
+// round could exist outside it.
+var errCorridorTooNarrow = fmt.Errorf("%w between these points", ErrNoRoute)
 
 // errNoCharts is returned by anything that needs the ENC feature store when
 // this instance has no Mongo attached.
@@ -1013,11 +1019,16 @@ func (r *ENCRenderer) planSections(points []RoutePoint, userPlaced []bool, secti
 			continue
 		}
 		rng := sections[i]
-		if rng[1]-rng[0] < 2 {
-			return nil, fmt.Errorf("section %d of %d: %w", i+1, len(sections), err)
-		}
 		secPts := points[rng[0] : rng[1]+1]
 		secUser := userPlaced[rng[0] : rng[1]+1]
+		if len(secPts) == 2 {
+			res, werr := r.planLegWider(secPts, secUser, opts, explicitPad, err)
+			if werr != nil {
+				return nil, fmt.Errorf("section %d of %d: %w", i+1, len(sections), werr)
+			}
+			out = append(out, res)
+			continue
+		}
 		split, serr := r.planLegByLeg(secPts, secUser, opts, explicitPad)
 		if serr == nil {
 			out = append(out, split...)
@@ -1055,6 +1066,41 @@ func keepUserPlaced(points []RoutePoint, userPlaced []bool) ([]RoutePoint, []boo
 	return pts, user
 }
 
+// planLegWider retries a leg that failed with err in a wider search box. The
+// default box is sized from the leg's length, which says nothing about the size
+// of what is in the way: Charlotte Amalie to Magens Bay is 2.3 nm across
+// St Thomas and 16 nm round it.
+//
+// Only legs between points the operator placed are widened. Anchors come from a
+// coarse pass that already chose the way round, and a box the caller sized
+// (explicitPad) is theirs to change.
+func (r *ENCRenderer) planLegWider(points []RoutePoint, userPlaced []bool, opts AutoRouteOptions, explicitPad float64, err error) (*AutoRouteResult, error) {
+	if explicitPad > 0 || len(points) != 2 || !userPlaced[0] || !userPlaced[1] {
+		return nil, err
+	}
+	return widenCorridor(points, opts, err, func(padM float64) (*AutoRouteResult, error) {
+		return r.planSection(points, userPlaced, opts, padM)
+	})
+}
+
+// widenCorridor calls plan with ever wider pads until it finds a route, fails
+// for a reason more room cannot fix, or the box outgrows a useful resolution.
+// Doubling keeps the box, and so the cells, close to as small as will do.
+func widenCorridor(points []RoutePoint, opts AutoRouteOptions, err error, plan func(padM float64) (*AutoRouteResult, error)) (*AutoRouteResult, error) {
+	pad := sectionPadM(points, 0)
+	for errors.Is(err, errCorridorTooNarrow) {
+		if !sectionFits(points, opts, 2*pad) {
+			return nil, fmt.Errorf("%w (searched %.0f nm either side; if there is a way round, add a waypoint on it)", err, pad/1852)
+		}
+		pad *= 2
+		var res *AutoRouteResult
+		if res, err = plan(pad); err == nil {
+			return res, nil
+		}
+	}
+	return nil, err
+}
+
 // planLegByLeg plans each leg of a section on its own grid.
 func (r *ENCRenderer) planLegByLeg(points []RoutePoint, userPlaced []bool, opts AutoRouteOptions, explicitPad float64) ([]*AutoRouteResult, error) {
 	out := make([]*AutoRouteResult, 0, len(points)-1)
@@ -1076,7 +1122,11 @@ func (r *ENCRenderer) planLegByLeg(points []RoutePoint, userPlaced []bool, opts 
 				break
 			}
 			if end+1 >= len(points) || userPlaced[end] {
-				return nil, fmt.Errorf("leg %d of %d: %w", i+1, len(points)-1, err)
+				res, err = r.planLegWider(points[i:end+1], userPlaced[i:end+1], opts, explicitPad, err)
+				if err != nil {
+					return nil, fmt.Errorf("leg %d of %d: %w", i+1, len(points)-1, err)
+				}
+				break
 			}
 			end++
 		}
@@ -1651,6 +1701,7 @@ func (g *navGrid) route(start, end RoutePoint, opts AutoRouteOptions, res *AutoR
 	// Snap far enough to get a boat off a dock or out of a marina berth, but
 	// not so far that we silently route from somewhere else entirely.
 	snapRadius := math.Max(400, 8*g.cellSizeM())
+	var noRoute error
 
 	for attempt := 0; attempt < 2; attempt++ {
 		s, sOK := g.cellAt(start.Lng, start.Lat)
@@ -1671,6 +1722,10 @@ func (g *navGrid) route(start, end RoutePoint, opts AutoRouteOptions, res *AutoR
 					res.Warnings = append(res.Warnings, "destination moved to the nearest navigable water")
 				}
 				return path, nil
+			}
+			noRoute = fmt.Errorf("%w between these points", ErrNoRoute)
+			if g.reachesEdge(sSnap) && g.reachesEdge(eSnap) {
+				noRoute = errCorridorTooNarrow
 			}
 		} else if attempt == 1 || opts.HardClearanceM <= 0 {
 			which := "start"
@@ -1696,7 +1751,7 @@ func (g *navGrid) route(start, end RoutePoint, opts AutoRouteOptions, res *AutoR
 		}
 		break
 	}
-	return nil, fmt.Errorf("%w between these points at a %.1f ft safe depth", ErrNoRoute, opts.SafeDepthM*feetPerMetre)
+	return nil, fmt.Errorf("%w at a %.1f ft safe depth", noRoute, opts.SafeDepthM*feetPerMetre)
 }
 
 // pathToWaypoints turns the raw cell path into the waypoint list: pull it
