@@ -225,3 +225,23 @@ func TestProxyLeavesRealUpstream404Alone(t *testing.T) {
 		t.Errorf("upstream's own 404 was rewritten: %s", rec.Body.String())
 	}
 }
+
+func TestProxyDropsUpstreamCookies(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.SetCookie(w, &http.Cookie{Name: "api-key", Value: "upstream-key"})
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	defer upstream.Close()
+
+	mux := http.NewServeMux()
+	newProxiedHandlers(t, upstream.URL).Register(mux)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/noaa-enc/search?q=x", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if got := rec.Header().Values("Set-Cookie"); len(got) != 0 {
+		t.Errorf("relayed upstream cookies: %q", got)
+	}
+}
