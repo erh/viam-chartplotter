@@ -9,6 +9,7 @@
   import type { BoatInfo, PositionPoint, Detection, DetectionConfig } from "./lib/BoatInfo";
   import { getCountryFromMmsi, flagEmoji } from "./lib/mmsi";
   import { metresToNm } from "./lib/autoRoute";
+  import { HOSTED_CHART_SERVER } from "./lib/chartServer";
   import { tileFullyInUSWaters } from "./lib/encCoverage";
   import { SpeedAverager, etaMinutes } from "./lib/speedAverage";
   import {
@@ -3652,12 +3653,11 @@
   // of requesting tiles from a blank same-origin host. When /app-config DOES
   // respond, its tileServerBaseURL wins — including "" which means "this server
   // serves tiles" (same-origin).
-  const HOSTED_TILE_FALLBACK = "https://nycmaps.checkmatemaps.com";
   async function loadAppConfig(): Promise<void> {
     try {
       const resp = await fetch("/app-config");
       if (!resp.ok) {
-        tileBase = HOSTED_TILE_FALLBACK;
+        tileBase = HOSTED_CHART_SERVER;
         return;
       }
       const cfg = await resp.json();
@@ -3665,7 +3665,7 @@
         tileBase = cfg.tileServerBaseURL.replace(/\/$/, "");
       }
     } catch {
-      tileBase = HOSTED_TILE_FALLBACK;
+      tileBase = HOSTED_CHART_SERVER;
     }
   }
 

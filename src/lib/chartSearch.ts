@@ -4,9 +4,9 @@
 //
 // Search runs on the chart server (it owns the feature store); this module
 // shapes the request, debounces the type-ahead, and works out how the map
-// should frame a hit. The request goes to our own origin — see apiBase().
+// should frame a hit. For which server is asked, see chartApiBase().
 
-import { apiBase } from "./autoRoute";
+import { chartApiBase } from "./chartServer";
 
 export interface SearchHit {
   name: string;
@@ -62,7 +62,7 @@ export async function searchChart(
 ): Promise<SearchResponse> {
   const trimmed = q.trim();
   if (!trimmed) return { hits: [], matchedQuery: trimmed };
-  const base = apiBase();
+  const base = await chartApiBase();
   const resp = await fetch(searchUrl(base, trimmed, opts));
   if (!resp.ok) {
     let msg = `search failed (${resp.status})`;
