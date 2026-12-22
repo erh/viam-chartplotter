@@ -67,7 +67,7 @@ func NewUpstreamProxy(baseURL string, logger logging.Logger) (*UpstreamProxy, er
 	p.proxy = &httputil.ReverseProxy{
 		Rewrite:        p.rewrite,
 		Transport:      upstreamTransport(),
-		ModifyResponse: p.explainMissingEndpoint,
+		ModifyResponse: p.modifyResponse,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			// The frontend reads {"error": ...} off a failed response, so a
 			// dead upstream should look like every other endpoint failure
@@ -109,6 +109,14 @@ func (p *UpstreamProxy) rewrite(r *httputil.ProxyRequest) {
 	// session — this is an anonymous data fetch.
 	r.Out.Header.Del("Cookie")
 	r.Out.Header.Del("Authorization")
+}
+
+// modifyResponse cleans up what the upstream sent before the client sees it.
+// Its cookies are for its own origin: relayed, an upstream that sets
+// credential cookies would leak them, and overwrite this machine's own.
+func (p *UpstreamProxy) modifyResponse(resp *http.Response) error {
+	resp.Header.Del("Set-Cookie")
+	return p.explainMissingEndpoint(resp)
 }
 
 // explainMissingEndpoint turns an upstream 404 into a message that names the

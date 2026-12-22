@@ -235,6 +235,18 @@ func withCORS(next http.Handler) http.Handler {
 	})
 }
 
+// appHandler picks the handler the server is built on. withCredentials is
+// vmodutils's, which hands every visitor this machine's Viam API key in a
+// cookie so the page can connect to the robot. A chart-only server has no
+// robot page and may be public, so it serves mux directly and the key never
+// reaches a response.
+func appHandler(withCredentials http.Handler, mux *http.ServeMux, chartOnly bool) http.Handler {
+	if chartOnly {
+		return mux
+	}
+	return withCookiePathRoot(withCredentials)
+}
+
 // withCookiePathRoot wraps an http.Handler so any Set-Cookie headers
 // it writes that don't already specify a Path get `Path=/` appended.
 // Required because vmodutils's cookie middleware doesn't set Path
@@ -324,7 +336,9 @@ func StartChartplotterServer(
 	// hundreds of duplicates per session. Wrap the server handler so
 	// any outgoing Set-Cookie gets a global Path=/ if it doesn't
 	// already specify one.
-	server.Handler = withCookiePathRoot(server.Handler)
+	//
+	// Chart-only servers skip that middleware; see appHandler.
+	server.Handler = appHandler(server.Handler, mux, chartOnly)
 	// Tracing + slow-request logging wraps the outermost handler so the
 	// span / timing covers cookie middleware too. otelhttp creates a
 	// span per request; the slow-log middleware emits a WARN line for
