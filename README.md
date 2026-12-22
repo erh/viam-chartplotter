@@ -298,6 +298,7 @@ light up the display API for good.
 | `GET /api/info` | which endpoints are configured + camera names |
 | `GET /api/state` | `{lat, lng, sog_kn, heading_deg, cog_deg, depth_ft, ts}` |
 | `GET /api/route` | `{destination_lat/lng, distance_to_waypoint_m, closing_velocity_m_s, waypoints[], nav_state, nav_route_name, nav_distance_remaining_m}` — `waypoints` are the nav goal's remaining waypoints (`id` = index in the goal's route) |
+| `GET /api/anchor` | the [`anchor-alarm`](#anchor-alarm) sensor's readings; needs no attribute here |
 | `GET /api/track` | own-boat track `{points: [{lat, lng, ts}]}`, oldest first — sampled every 10 s in memory (24 h kept), seeded on start with captured position history from the Viam data API when the machine has cloud credentials |
 | `GET /api/camera/{name}.jpg` | latest still frame from the named camera |
 
@@ -632,6 +633,103 @@ An explicit GeoJSON polygon, shown each summer:
 ```
 
 ---
+
+## anchor-alarm
+
+`erh:viam-chartplotter:anchor-alarm` — a sensor that watches the boat against a
+dropped anchor. Set the anchor from the web app (anchor button in the left
+toolbar) or the mobile app (More menu): drop it at the boat or at a point on the
+chart, change the radius, and turn it off. The Apple TV app shows it but can't
+change it. The watch runs on the boat, so it
+carries on with the app closed and survives restarts.
+
+| attribute | type | default | description |
+|-----------|------|---------|-------------|
+| `movement_sensor` | string | — | **required**; the GPS to watch |
+| `radius_m` | float | 50 | radius (metres, 5–2000) when a `set_anchor` command doesn't give one |
+| `delay_s` | float | 15 | how long the boat must be outside before the alarm goes on, and back inside before it goes off |
+| `gps_timeout_s` | float | 60 | how long the GPS may be missing before that raises the alarm too |
+| `data_path` | string | user cache dir | JSON file that keeps the anchor across restarts |
+
+Name it `anchor-alarm`: the web and mobile apps find it by a name ending in that.
+
+The radius is measured to the GPS antenna, so allow for the rode let out plus
+the distance from the bow to the antenna.
+
+Readings: `armed`, `alarm` and `reason` (`outside_radius` or `no_gps`) are always
+present. While armed there are also `gps_ok`, `anchor_latitude`,
+`anchor_longitude`, `radius_m`, `set_at`, `distance_m` and `max_distance_m`.
+
+### getting notified
+
+Viam triggers fire on data that has synced to the cloud, so three things are
+needed in the machine's config:
+
+1. The sensor, with data capture on `Readings`:
+
+```json
+{
+  "name": "anchor-alarm",
+  "api": "rdk:component:sensor",
+  "model": "erh:viam-chartplotter:anchor-alarm",
+  "attributes": { "movement_sensor": "gps" },
+  "service_configs": [
+    {
+      "type": "data_manager",
+      "attributes": {
+        "capture_methods": [
+          { "method": "Readings", "capture_frequency_hz": 0.1, "additional_params": {} }
+        ]
+      }
+    }
+  ]
+}
+```
+
+2. The data management service, with capture and sync on.
+3. Two triggers. The second matters: a boat that is offline can't report that it
+   is dragging.
+
+```json
+"triggers": [
+  {
+    "name": "anchor-alarm",
+    "event": {
+      "type": "conditional_data_ingested",
+      "conditional": {
+        "data_capture_method": "sensor:anchor-alarm:Readings",
+        "condition": {
+          "evals": [{ "operator": "eq", "value": { "readings": { "alarm": true } } }]
+        }
+      }
+    },
+    "notifications": [
+      { "type": "email", "value": "you@example.com", "seconds_between_notifications": 300 }
+    ]
+  },
+  {
+    "name": "boat-offline",
+    "event": { "type": "part_offline" },
+    "notifications": [
+      { "type": "email", "value": "you@example.com", "seconds_between_notifications": 300 }
+    ]
+  }
+]
+```
+
+Triggers send `email`, `push` (to the Viam mobile app) or `webhook`. There is no
+built-in text message: to text people, point a `webhook` at a service that sends
+SMS, such as a Twilio function.
+
+### DoCommands
+
+| command | effect |
+|---------|--------|
+| `{"set_anchor": {"latitude": 41.17, "longitude": -71.58, "radius_m": 45}}` | sets the anchor; all fields are optional, and without a position it goes where the boat is |
+| `{"set_radius": 60}` | changes the radius, in metres |
+| `{"clear_anchor": true}` | turns the alarm off |
+
+Each returns the readings.
 
 ## datasync
 

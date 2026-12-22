@@ -5,6 +5,7 @@ import 'package:latlong2/latlong.dart';
 import 'package:viam_sdk/viam_sdk.dart';
 
 import 'ais.dart';
+import 'anchor/anchor_alarm.dart';
 import 'boat_state.dart';
 import 'chart/areas.dart';
 import 'config.dart';
@@ -75,6 +76,7 @@ class ViamConnection {
   List<String> _aisWebSenderNames = const []; // D6: ais-web-sender components
   String? _routeSensorName;
   String? _navServiceName;
+  String? _anchorAlarmName;
   NavApi? _navApi;
   String? _spotZeroFwName;
   String? _spotZeroSwName;
@@ -96,6 +98,9 @@ class ViamConnection {
   final Map<String, TankStatus> _tankLast = {};
   List<String> _acPowerNames = const [];
   Timer? _timer;
+  Timer? _anchorTimer;
+  bool _anchorPolling = false;
+  int _anchorMisses = 0;
   int _tickN = 0;
   bool _polling = false;
   // Adaptive polling (L3): the 1 Hz timer always fires (so stuck-poll
@@ -312,6 +317,8 @@ class ViamConnection {
     await _discoverAisWebSenders(robot);
     await _discoverAreas(robot);
     _routeSensorName = _discoverSensorEndingWith(robot, 'route');
+    final anchorNames = _discoverSensorsWhere(robot, anchorAlarmName.hasMatch);
+    _anchorAlarmName = anchorNames.isEmpty ? null : anchorNames.first;
     _spotZeroFwName = _discoverSensorByName(robot, 'spotzero-fw', '');
     _spotZeroSwName = _discoverSensorByName(robot, 'spotzero-sw', '');
     _seakeeperName = _discoverSensorByName(robot, 'seakeeper', '');
@@ -343,6 +350,60 @@ class ViamConnection {
   void _startTimer() {
     _timer?.cancel();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
+    _startAnchorTimer();
+  }
+
+  // ---- anchor alarm ------------------------------------------------------
+  // Its own timer: the main poll backs off to 5–10 s when the boat isn't
+  // moving, which is exactly when the anchor alarm matters.
+  static const _anchorPollEvery = Duration(seconds: 3);
+
+  /// Whether the machine has an anchor alarm to show controls for.
+  bool get hasAnchorAlarm => _anchorAlarmName != null;
+
+  void _startAnchorTimer() {
+    _anchorTimer?.cancel();
+    _anchorTimer =
+        Timer.periodic(_anchorPollEvery, (_) => unawaited(_pollAnchor()));
+    unawaited(_pollAnchor());
+  }
+
+  Future<void> _pollAnchor() async {
+    final name = _anchorAlarmName;
+    if (name == null) {
+      state.setAnchor(null);
+      return;
+    }
+    if (_anchorPolling) return;
+    _anchorPolling = true;
+    try {
+      final robot = _robot;
+      if (robot == null) throw StateError('Not connected');
+      final r = await Sensor.fromRobot(robot, name)
+          .readings()
+          .timeout(_sensorTimeout);
+      state.setAnchor(parseAnchorReadings(r));
+      _anchorMisses = 0;
+    } catch (_) {
+      // One slow read shouldn't blink the circle away, but an old "all good"
+      // must not stay up once the boat stops answering.
+      if (++_anchorMisses >= 3) state.setAnchor(null);
+    } finally {
+      _anchorPolling = false;
+    }
+  }
+
+  /// Set, change or clear the anchor. The reply is the sensor's new readings.
+  Future<void> anchorCommand(Map<String, dynamic> cmd) async {
+    final robot = _robot;
+    final name = _anchorAlarmName;
+    if (robot == null || name == null) {
+      throw StateError('Not connected to the boat');
+    }
+    final r = await Sensor.fromRobot(robot, name)
+        .doCommand(cmd)
+        .timeout(_sensorTimeout);
+    state.setAnchor(parseAnchorReadings(r));
   }
 
   void _setConnectedStatus() {
@@ -989,6 +1050,7 @@ class ViamConnection {
     _paused = true;
     _timer?.cancel();
     _timer = null;
+    _anchorTimer?.cancel();
   }
 
   /// App foregrounded: restart the poll loop and settle the connection's fate
@@ -1376,6 +1438,7 @@ class ViamConnection {
     _connectGen++;
     _timer?.cancel();
     _timer = null;
+    _anchorTimer?.cancel();
     final r = _robot;
     _robot = null;
     await r?.close();
@@ -1386,6 +1449,7 @@ class ViamConnection {
     _connectGen++;
     _timer?.cancel();
     _timer = null;
+    _anchorTimer?.cancel();
     if (_ownsRobot) await _robot?.close();
   }
 }

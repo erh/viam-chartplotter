@@ -31,6 +31,13 @@ final class ChartTileOverlay: MKTileOverlay {
 
 final class BoatAnnotation: MKPointAnnotation {}
 
+final class AnchorAnnotation: MKPointAnnotation {}
+
+/// The anchor alarm's circle; red while the alarm is on.
+final class AnchorCircle: MKCircle {
+    var alarm = false
+}
+
 /// Marker class so the renderer can style the own-boat track
 /// differently from the magenta route line.
 final class TrackPolyline: MKPolyline {}
@@ -59,6 +66,7 @@ struct ChartMapView: UIViewRepresentable {
     let state: BoatState?
     let route: RouteInfo?
     let track: [TrackPoint]
+    let anchor: AnchorStatus?
     /// Set true (by the map, via pan detection) when the user has taken
     /// the camera; while true auto-follow/zoom leave the map alone. The
     /// chart screen clears it from its "stop panning" button.
@@ -85,6 +93,7 @@ struct ChartMapView: UIViewRepresentable {
         co.onUserPan = {
             Task { @MainActor in isPanning = true }
         }
+        updateAnchor(map, co: co)
         guard let state else { return }
         let center = CLLocationCoordinate2D(latitude: state.lat, longitude: state.lng)
 
@@ -160,6 +169,41 @@ struct ChartMapView: UIViewRepresentable {
         updateRouteOverlay(map, co: co, boat: center)
         updateN2KOverlay(map, co: co, boat: center)
         updateTrackOverlay(map, co: co)
+    }
+
+    /// The dropped anchor and its alarm circle. Rebuilt only when the anchor,
+    /// radius or alarm changed — same flash-avoidance rule as the lines.
+    private func updateAnchor(_ map: MKMapView, co: Coordinator) {
+        guard let anchor, anchor.armed, let lat = anchor.anchorLatitude,
+            let lng = anchor.anchorLongitude, let radius = anchor.radiusM
+        else {
+            if let old = co.anchorCircle { map.removeOverlay(old) }
+            if let old = co.anchorMark { map.removeAnnotation(old) }
+            co.anchorCircle = nil
+            co.anchorMark = nil
+            return
+        }
+        let center = CLLocationCoordinate2D(latitude: lat, longitude: lng)
+        let mark = co.anchorMark ?? AnchorAnnotation()
+        if mark.coordinate.latitude != lat || mark.coordinate.longitude != lng {
+            mark.coordinate = center
+        }
+        if co.anchorMark == nil {
+            co.anchorMark = mark
+            map.addAnnotation(mark)
+        }
+        if let old = co.anchorCircle, old.radius == radius, old.alarm == anchor.alarm,
+            co.anchorCircleKey == "\(lat),\(lng)"
+        {
+            return
+        }
+        let circle = AnchorCircle(center: center, radius: radius)
+        circle.alarm = anchor.alarm
+        let old = co.anchorCircle
+        co.anchorCircle = circle
+        co.anchorCircleKey = "\(lat),\(lng)"
+        map.addOverlay(circle, level: .aboveLabels)
+        if let old { map.removeOverlay(old) }
     }
 
     /// Own-boat track from /api/track. The server samples every 10s and
@@ -261,6 +305,9 @@ struct ChartMapView: UIViewRepresentable {
     final class Coordinator: NSObject, MKMapViewDelegate {
         var boat: BoatAnnotation?
         var routeLine: MKPolyline?
+        var anchorMark: AnchorAnnotation?
+        var anchorCircle: AnchorCircle?
+        var anchorCircleKey = ""
         var heading: Double = 0
         var lastZoom: Double = -1
         var smoothedSog: Double = -1
@@ -308,6 +355,14 @@ struct ChartMapView: UIViewRepresentable {
             if let tiles = overlay as? MKTileOverlay {
                 return MKTileOverlayRenderer(tileOverlay: tiles)
             }
+            if let circle = overlay as? AnchorCircle {
+                let r = MKCircleRenderer(circle: circle)
+                let color: UIColor = circle.alarm ? .systemRed : .systemYellow
+                r.strokeColor = color
+                r.fillColor = color.withAlphaComponent(0.15)
+                r.lineWidth = 4
+                return r
+            }
             if let line = overlay as? TrackPolyline {
                 let r = MKPolylineRenderer(polyline: line)
                 r.strokeColor = UIColor.systemBlue.withAlphaComponent(0.7)
@@ -332,6 +387,15 @@ struct ChartMapView: UIViewRepresentable {
         }
 
         func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
+            if annotation is AnchorAnnotation {
+                let id = "anchor"
+                let view =
+                    mapView.dequeueReusableAnnotationView(withIdentifier: id)
+                    ?? MKAnnotationView(annotation: annotation, reuseIdentifier: id)
+                view.annotation = annotation
+                view.image = Self.anchorImage
+                return view
+            }
             guard annotation is BoatAnnotation else { return nil }
             let id = "boat"
             let view =
@@ -342,6 +406,21 @@ struct ChartMapView: UIViewRepresentable {
             view.transform = CGAffineTransform(rotationAngle: heading * .pi / 180)
             return view
         }
+
+        /// SF Symbols has no anchor, so draw the text glyph.
+        static let anchorImage: UIImage = {
+            let text = NSAttributedString(
+                string: "⚓\u{FE0E}",
+                attributes: [
+                    .font: UIFont.systemFont(ofSize: 40, weight: .bold),
+                    .foregroundColor: UIColor.systemYellow,
+                    .strokeColor: UIColor.black,
+                    .strokeWidth: -4,
+                ])
+            return UIGraphicsImageRenderer(size: text.size()).image { _ in
+                text.draw(at: .zero)
+            }
+        }()
 
         /// A simple bow-up arrow: red fill, white outline, drawn once.
         static let boatImage: UIImage = {

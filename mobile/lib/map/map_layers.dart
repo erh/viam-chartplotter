@@ -50,6 +50,8 @@ List<Widget> buildMapLayers({
   required double Function() viewZoom,
   int? safeDepthFt,
 }) {
+  final anchorColor =
+      state.anchor?.alarm == true ? Colors.redAccent : Colors.amber;
   return [
     // Under-chart OSM fallback (A5): charts only cover US waters, so keep
     // OSM underneath and let the provider suppress the fetch for tiles the
@@ -127,6 +129,33 @@ List<Widget> buildMapLayers({
                     ),
                   ),
                 ),
+        ],
+      ),
+    ],
+    // The dropped anchor and its alarm circle, red while the alarm is on.
+    if (state.anchor?.anchor case final at?) ...[
+      CircleLayer(
+        circles: [
+          CircleMarker(
+            point: at,
+            radius: state.anchor!.radiusM ?? 0,
+            useRadiusInMeter: true,
+            color: anchorColor.withValues(alpha: areaFillAlpha),
+            borderColor: anchorColor,
+            borderStrokeWidth: 2,
+          ),
+        ],
+      ),
+      MarkerLayer(
+        markers: [
+          Marker(
+            point: at,
+            rotate: true,
+            child: Icon(Icons.anchor,
+                color: anchorColor,
+                size: 24,
+                shadows: const [Shadow(blurRadius: 4)]),
+          ),
         ],
       ),
     ],

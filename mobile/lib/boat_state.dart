@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:latlong2/latlong.dart';
 
 import 'ais.dart';
+import 'anchor/anchor_alarm.dart';
 import 'chart/areas.dart';
 import 'routes/route_stats.dart';
 import 'routes/route_store.dart';
@@ -142,6 +143,15 @@ class BoatState extends ChangeNotifier {
 
   void setPhonePosition(LatLng? p) {
     phonePosition = p;
+    notifyListeners();
+  }
+
+  // The boat's anchor alarm; null when it has none or it can't be read.
+  AnchorStatus? anchor;
+
+  void setAnchor(AnchorStatus? a) {
+    if (a == null && anchor == null) return;
+    anchor = a;
     notifyListeners();
   }
 

@@ -34,7 +34,8 @@ deliberate: it then waits for a pick instead of auto-connecting.
 
 ## Layout
 
-- `ChartplotterClient.swift` — polls /api/state (1s), /api/route (5s)
+- `ChartplotterClient.swift` — polls /api/state (1s), /api/anchor (2s),
+  /api/route (5s)
 - `ServerDiscovery.swift` — Bonjour browse + service → URL resolution
 - `ChartView.swift` — MKMapView + checkmate tile overlay, boat marker,
   route line, speed-adjusted auto-zoom (web app's formula)

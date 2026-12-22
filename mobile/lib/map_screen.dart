@@ -9,6 +9,9 @@ import 'package:latlong2/latlong.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'ais.dart';
+import 'anchor/anchor_alarm.dart';
+import 'anchor/anchor_chip.dart';
+import 'anchor/anchor_sheet.dart';
 import 'app_config.dart';
 import 'map/ais_markers.dart';
 import 'map/heading_line.dart';
@@ -120,6 +123,13 @@ class _MapScreenState extends State<MapScreen> {
       unawaited(_planAutoRouteTo(point));
       return;
     }
+    // Armed anchor placement: the tap is where the anchor is.
+    final anchorFt = _anchorPickFt;
+    if (anchorFt != null) {
+      setState(() => _anchorPickFt = null);
+      unawaited(_setAnchorAt(point, anchorFt));
+      return;
+    }
     // Armed waypoint edits (E1) take the tap first: move, then insert. Both
     // commit exactly one RPC per gesture (tap-to-place, not drag-per-frame).
     final movingId = _movingWaypointId;
@@ -144,6 +154,44 @@ class _MapScreenState extends State<MapScreen> {
         _measureB = point;
       }
     });
+  }
+
+  // ---- anchor alarm ----------------------------------------------------
+  // The radius (feet) to drop the anchor with once the chart is tapped; null
+  // when no tap is awaited.
+  int? _anchorPickFt;
+
+  Future<void> _openAnchorSheet() async {
+    final pickFt = await showModalBottomSheet<int>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (_) => AnchorSheet(
+          state: widget.state, send: widget.connection.anchorCommand),
+    );
+    if (pickFt == null || !mounted) return;
+    setState(() {
+      _anchorPickFt = pickFt;
+      _autoRouteArmed = false;
+      _movingWaypointId = null;
+      _insertBeforeId = null;
+    });
+  }
+
+  Future<void> _setAnchorAt(LatLng point, int radiusFt) async {
+    try {
+      await widget.connection.anchorCommand({
+        'set_anchor': {
+          'latitude': point.latitude,
+          'longitude': point.longitude,
+          'radius_m': feetToMetres(radiusFt),
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Anchor not set: $e')));
+    }
   }
 
   // ---- waypoint editing (E1) -------------------------------------------
@@ -175,7 +223,10 @@ class _MapScreenState extends State<MapScreen> {
   /// no other way to read a point value on touch. With weather off,
   /// long-press adds a waypoint. Never both.
   void _onMapLongPress(LatLng point) {
-    if (_measureMode || _waypointModeArmed || _autoRouteArmed) {
+    if (_measureMode ||
+        _waypointModeArmed ||
+        _autoRouteArmed ||
+        _anchorPickFt != null) {
       return; // don't fight other modes
     }
     final weatherShowing = (_wind.on || _wind.wavesOn) &&
@@ -1622,6 +1673,10 @@ class _MapScreenState extends State<MapScreen> {
                                 : widget.connection.pauseNav),
                       ),
                     ],
+                    if (s.anchor case final a? when a.anchor != null) ...[
+                      const SizedBox(height: 6),
+                      AnchorChip(status: a, onTap: _openAnchorSheet),
+                    ],
                     // Measure readout (J1).
                     if (_measureMode) ...[
                       const SizedBox(height: 6),
@@ -1667,6 +1722,33 @@ class _MapScreenState extends State<MapScreen> {
                             TextButton(
                               onPressed: () =>
                                   setState(() => _autoRouteArmed = false),
+                              child: const Text('Cancel'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    if (_anchorPickFt != null) ...[
+                      const SizedBox(height: 6),
+                      Container(
+                        padding: const EdgeInsets.only(left: 14),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.7),
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(color: Colors.amber),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Text(
+                              'Tap where the anchor is',
+                              style: TextStyle(
+                                  color: Colors.amber,
+                                  fontWeight: FontWeight.bold),
+                            ),
+                            TextButton(
+                              onPressed: () =>
+                                  setState(() => _anchorPickFt = null),
                               child: const Text('Cancel'),
                             ),
                           ],
@@ -1814,6 +1896,9 @@ class _MapScreenState extends State<MapScreen> {
                             value: 'night',
                             checked: _nightMode,
                             child: const Text('Night mode')),
+                        if (widget.connection.hasAnchorAlarm)
+                          const PopupMenuItem(
+                              value: 'anchor', child: Text('Anchor alarm…')),
                         if (s.cameraNames.isNotEmpty &&
                             widget.connection.robot != null)
                           const PopupMenuItem(
@@ -1836,6 +1921,8 @@ class _MapScreenState extends State<MapScreen> {
                             _toggleNightMode();
                           case 'settings':
                             _editChartSettings();
+                          case 'anchor':
+                            unawaited(_openAnchorSheet());
                           case 'cameras':
                             Navigator.of(context).push(
                               MaterialPageRoute<void>(

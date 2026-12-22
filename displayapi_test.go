@@ -8,6 +8,7 @@ import (
 	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -339,4 +340,28 @@ func fakeRouteNav(pts ...navPoint) *inject.NavigationService {
 			return navigation.Status{Goal: goalStatus(g, navPoint{}, false)}, nil
 		},
 	}
+}
+
+func TestDisplayAPIAnchor(t *testing.T) {
+	srv := displayAPIServer(t, &DisplayAPI{logger: logging.NewTestLogger(t)})
+	getJSON(t, srv.URL+"/api/anchor", http.StatusServiceUnavailable)
+
+	ctx := context.Background()
+	alarm := startAnchorAlarm(t, &fakeGPS{lat: testAnchorLat}, &AnchorAlarmConfig{
+		MovementSensor: "gps", DataPath: filepath.Join(t.TempDir(), "anchor.json"),
+	})
+	if _, err := alarm.DoCommand(ctx, map[string]interface{}{"set_anchor": map[string]interface{}{
+		"latitude": testAnchorLat, "longitude": testAnchorLng, "radius_m": 40.0,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	out := getJSON(t, srv.URL+"/api/anchor", http.StatusOK)
+	if out["armed"] != true || out["alarm"] != false || out["radius_m"] != 40.0 {
+		t.Fatalf("bad anchor: %v", out)
+	}
+
+	if err := alarm.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	getJSON(t, srv.URL+"/api/anchor", http.StatusServiceUnavailable)
 }

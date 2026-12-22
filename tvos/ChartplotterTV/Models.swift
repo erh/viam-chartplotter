@@ -74,6 +74,28 @@ struct RouteInfo: Decodable, Equatable {
     }
 }
 
+/// The module's anchor-alarm sensor. The TV only shows it; the anchor is set
+/// from the web or phone app.
+struct AnchorStatus: Decodable, Equatable {
+    let armed: Bool
+    let alarm: Bool
+    let reason: String
+    /// Present only while armed.
+    let anchorLatitude: Double?
+    let anchorLongitude: Double?
+    let radiusM: Double?
+    /// Absent until the sensor has had a GPS fix.
+    let distanceM: Double?
+
+    static func feet(_ m: Double) -> String { String(format: "%.0f ft", m * 3.28084) }
+
+    var alarmText: String {
+        if reason == "no_gps" { return "ANCHOR ALARM: no GPS position" }
+        guard let distanceM, let radiusM else { return "ANCHOR ALARM" }
+        return "ANCHOR ALARM: \(Self.feet(distanceM)) from the anchor (limit \(Self.feet(radiusM)))"
+    }
+}
+
 /// Great-circle distance in nautical miles (haversine).
 func haversineNM(_ lat1: Double, _ lng1: Double, _ lat2: Double, _ lng2: Double) -> Double {
     let r = 3440.065 // earth radius, nm

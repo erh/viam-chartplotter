@@ -19,8 +19,8 @@ private struct APIErrorBody: Decodable {
     let error: String
 }
 
-/// Polls the module's display API: /api/state every second, /api/route
-/// every 5th tick, /api/info on connect (and occasionally, so a config
+/// Polls the module's display API: /api/state every second, /api/anchor
+/// every 2nd tick, /api/route every 5th, /api/info on connect (and occasionally, so a config
 /// change on the machine shows up without restarting the app).
 @MainActor
 final class ChartplotterClient: ObservableObject {
@@ -28,6 +28,8 @@ final class ChartplotterClient: ObservableObject {
     @Published private(set) var info: ServerInfo?
     @Published private(set) var state: BoatState?
     @Published private(set) var route: RouteInfo?
+    /// Nil when the boat has no anchor alarm, or it can't be read.
+    @Published private(set) var anchor: AnchorStatus?
     @Published private(set) var track: [TrackPoint] = []
     @Published private(set) var lastError: String?
     /// Recent SOG (kn) and route closing velocity (m/s) readings — what
@@ -125,6 +127,7 @@ final class ChartplotterClient: ObservableObject {
         info = nil
         state = nil
         route = nil
+        anchor = nil
         track = []
         sogHistory.clear()
         closingHistory.clear()
@@ -170,6 +173,9 @@ final class ChartplotterClient: ObservableObject {
         } catch {
             lastError = error.localizedDescription
             consecutiveFailures += 1
+        }
+        if tick % 2 == 0 {
+            anchor = try? await get("api/anchor")
         }
         if tick % 5 == 0 {
             route = try? await get("api/route")

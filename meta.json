@@ -30,6 +30,12 @@
       "markdown_link": "README.md#area"
     },
     {
+      "api": "rdk:component:sensor",
+      "model": "erh:viam-chartplotter:anchor-alarm",
+      "description": "Anchor alarm: set the anchor from the chartplotter app, and its `alarm` reading goes true when the boat drags outside the radius or loses GPS. Point a Viam trigger at it to get notified.",
+      "markdown_link": "README.md#anchor-alarm"
+    },
+    {
       "api": "rdk:component:generic",
       "model": "erh:viam-chartplotter:datasync",
       "description": "Keeps the shared MongoDB 'noaa' collection current by periodically refreshing the NOAA ENC catalog and ingesting every published cell worldwide. Run on one machine; the chartplotter/tileserver read charts from Mongo.",

@@ -27,6 +27,8 @@
   import MarineMap from "./marineMap.svelte";
   import RoutesPanel from "./lib/RoutesPanel.svelte";
   import BaseControl from "./lib/BaseControl.svelte";
+  import AnchorPanel from "./lib/AnchorPanel.svelte";
+  import { anchorAlarmText, parseAnchorReadings, type AnchorStatus } from "./lib/anchorAlarm";
   import {
     bucketExprs,
     bucketMinutesFor,
@@ -64,6 +66,10 @@
   // Fragment id -> its config (or null if it couldn't be fetched), so the
   // once-a-second cloud loop doesn't re-request unchanged fragments.
   const fragmentConfigCache = new Map<string, any>();
+
+  // Last reading of the machine's anchor-alarm sensor; null until one arrives
+  // and whenever it can't be read.
+  let anchorStatus = $state<AnchorStatus | null>(null);
 
   // Saved-route preview polylines pushed to the map by RoutesPanel (display-only,
   // not the active nav route). Empty = nothing previewed; may hold many when
@@ -269,6 +275,7 @@
     aisSensorName: "",
     aisWebSenderNames: [] as string[],
     adsbSensorName: "",
+    anchorAlarmName: "",
     airstreamName: "",
     navServiceName: "",
     baseName: "",
@@ -507,6 +514,16 @@
         })
         .catch(function (_e) {
           globalData.route = {};
+        });
+    }
+
+    if (globalConfig.anchorAlarmName != "") {
+      new VIAM.SensorClient(client, globalConfig.anchorAlarmName)
+        .getReadings()
+        .then((r) => (anchorStatus = parseAnchorReadings(r)))
+        .catch((e) => {
+          anchorStatus = null;
+          errorHandler(e, "anchor alarm");
         });
     }
 
@@ -1105,6 +1122,12 @@
       "component",
       "sensor",
       /\badsb$/
+    );
+    globalConfig.anchorAlarmName = filterResourcesFirstMatchingName(
+      resources,
+      "component",
+      "sensor",
+      /\banchor[-_ ]?alarm$/i
     );
     globalConfig.airstreamName = filterResourcesFirstMatchingName(
       resources,
@@ -3038,6 +3061,14 @@
     handler?.({ lat, lng });
   }
 
+  async function anchorCommand(cmd: Record<string, any>) {
+    if (!globalClient) throw new Error("Not connected to the boat.");
+    const r = await new VIAM.SensorClient(globalClient, globalConfig.anchorAlarmName).doCommand(
+      VIAM.Struct.fromJson(cmd)
+    );
+    anchorStatus = parseAnchorReadings(r);
+  }
+
   function seakeeper(name, value) {
     var cmd = {};
     cmd[name] = value;
@@ -3134,6 +3165,16 @@
     <BaseControl name={globalConfig.baseName} getBase={baseClient} onClose={close} />
   {/snippet}
 
+  {#snippet anchorOverlay(close: () => void)}
+    <AnchorPanel
+      status={anchorStatus}
+      send={anchorCommand}
+      onRequestPick={requestMapPick}
+      onCancelPick={cancelMapPick}
+      onClose={close}
+    />
+  {/snippet}
+
   <main
     class="w-full lg:h-dvh p-2 grid grid-cols-1 lg:grid-cols-[1fr_1fr_1fr_22rem] grid-rows-3 lg:grid-rows-6 gap-2 bg-black"
   >
@@ -3172,6 +3213,8 @@
       areas={areasWithFolders}
       leftOverlay={globalConfig.navServiceName ? routesOverlay : undefined}
       baseOverlay={globalConfig.baseName ? baseOverlay : undefined}
+      anchorOverlay={globalConfig.anchorAlarmName ? anchorOverlay : undefined}
+      {anchorStatus}
       pickPointActive={mapPickHandler !== null}
       onPickPoint={handleMapPick}
       onAddWaypoint={globalConfig.navServiceName ? addNavWaypoint : undefined}
@@ -3649,6 +3692,15 @@
           {/if}
         </span>
         <button class="underline hover:text-white" onclick={exitHistoryRange}>Back to live</button>
+      </div>
+    {/if}
+
+    {#if anchorStatus?.alarm}
+      <div
+        class="fixed top-12 left-1/2 -translate-x-1/2 z-[10000] px-4 py-2 rounded font-semibold bg-red-700 border border-red-300 text-white"
+        role="alert"
+      >
+        {anchorAlarmText(anchorStatus)}
       </div>
     {/if}
 
