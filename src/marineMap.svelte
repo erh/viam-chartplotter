@@ -8,6 +8,7 @@
   import viamLogoUrl from "./assets/viam-logo.png";
   import type { BoatInfo, PositionPoint, Detection, DetectionConfig } from "./lib/BoatInfo";
   import { getCountryFromMmsi, flagEmoji } from "./lib/mmsi";
+  import type { AnchorStatus } from "./lib/anchorAlarm";
   import { metresToNm } from "./lib/autoRoute";
   import { HOSTED_CHART_SERVER } from "./lib/chartServer";
   import { tileFullyInUSWaters } from "./lib/encCoverage";
@@ -38,6 +39,7 @@
   import TileLayer from "ol/layer/Tile";
   import Point from "ol/geom/Point.js";
   import LineString from "ol/geom/LineString.js";
+  import { circular } from "ol/geom/Polygon.js";
   import GeoJSON from "ol/format/GeoJSON.js";
   import { bbox as bboxStrategy } from "ol/loadingstrategy.js";
   import TileWMS from "ol/source/TileWMS.js";
@@ -45,7 +47,7 @@
   import VectorSource from "ol/source/Vector.js";
   import { Vector } from "ol/layer.js";
   import XYZ from "ol/source/XYZ";
-  import { Circle as CircleStyle, Fill, Icon, Stroke, Style } from "ol/style.js";
+  import { Circle as CircleStyle, Fill, Icon, Stroke, Style, Text } from "ol/style.js";
   import { asArray as olColorAsArray } from "ol/color.js";
   import Overlay from "ol/Overlay.js";
   import { getDistance, offset as sphereOffset } from "ol/sphere.js";
@@ -244,6 +246,8 @@
   // Base steering card (baseOverlay). It sits where the routes panel does, so
   // opening one closes the other.
   let baseExpanded = $state(false);
+  // Anchor alarm card (anchorOverlay), in the same spot again.
+  let anchorExpanded = $state(false);
   let mapLoaded = $state(false);
   let currentDetections = $state<Detection[] | undefined>(undefined);
   let boatSearchTerm = $state("");
@@ -260,6 +264,8 @@
   // Regions from `area` components on the machine (fed by the `areas` prop).
   // Rendered as translucent filled polygons; toggled via the "areas" layer.
   let areasSource: VectorSource | null = null;
+  // The dropped anchor and its alarm circle (anchorStatus prop).
+  let anchorSource: VectorSource | null = null;
 
   // Debug helper: when on, clicking the map prints + copies the checkmate
   // tile URL covering that point. Used for diffing our render against NOAA's
@@ -823,6 +829,8 @@
     boatDetailSlot,
     leftOverlay,
     baseOverlay,
+    anchorOverlay,
+    anchorStatus = null,
     fitBoundsPadding,
     onBoatPopupOpen,
     detectionConfig,
@@ -953,6 +961,11 @@
      *  appears under the chart-search button and opens it in the same spot
      *  as leftOverlay. App.svelte passes it only when the machine has a base. */
     baseOverlay?: (close: () => void) => any;
+    /** Optional anchor alarm card, opened by an anchor button in the same spot
+     *  as leftOverlay. Passed only when the machine has an anchor alarm. */
+    anchorOverlay?: (close: () => void) => any;
+    /** The anchor alarm's last reading; draws the anchor and its circle. */
+    anchorStatus?: AnchorStatus | null;
     fitBoundsPadding?: number | { top?: number; right?: number; bottom?: number; left?: number };
     onBoatPopupOpen?: (boatPartId?: string) => void;
     detectionConfig?: DetectionConfig;
@@ -1139,6 +1152,35 @@
         source.addFeature(f);
       }
     }
+  });
+
+  $effect(() => {
+    const a = anchorStatus?.anchor;
+    const alarm = anchorStatus?.alarm;
+    // mapLoaded: a reading can arrive before the map has built the layer.
+    if (!mapLoaded || !anchorSource) return;
+    anchorSource.clear();
+    if (!a) return;
+    const color = alarm ? "#ff3b30" : "#facc15";
+    const circle = new Feature(circular([a.lng, a.lat], a.radiusM, 64));
+    circle.setStyle(
+      new Style({
+        stroke: new Stroke({ color, width: 2, lineDash: [8, 6] }),
+        fill: new Fill({ color: areaFillColor(color) }),
+      })
+    );
+    const mark = new Feature(new Point([a.lng, a.lat]));
+    mark.setStyle(
+      new Style({
+        text: new Text({
+          text: "⚓",
+          font: "20px sans-serif",
+          fill: new Fill({ color }),
+          stroke: new Stroke({ color: "black", width: 3 }),
+        }),
+      })
+    );
+    anchorSource.addFeatures([circle, mark]);
   });
 
   // Update popup content if it's open and showing a boat that moved
@@ -4757,6 +4799,9 @@
     });
     mapGlobal.map.addOverlay(routeEtaTooltipOverlay);
 
+    anchorSource = new VectorSource();
+    mapGlobal.map.addLayer(new Vector({ source: anchorSource, zIndex: 19 }));
+
     // Setup measure layer
     measureSource = new VectorSource();
     const measureLayer = new Vector({
@@ -6557,6 +6602,10 @@
     <div class="left-overlay base-overlay">{@render baseOverlay(() => (baseExpanded = false))}</div>
   {/if}
 
+  {#if anchorOverlay && anchorExpanded}
+    <div class="left-overlay">{@render anchorOverlay(() => (anchorExpanded = false))}</div>
+  {/if}
+
   <!-- Left-side toolbar: every map control stacks here under the OL
        zoom +/- buttons so the toolbar reads top-to-bottom in one place
        instead of being scattered across the corners. Buttons are flex
@@ -6592,7 +6641,7 @@
         class:active={baseExpanded}
         onclick={() => {
           baseExpanded = !baseExpanded;
-          if (baseExpanded) routesExpanded = false;
+          if (baseExpanded) routesExpanded = anchorExpanded = false;
         }}
         data-tip="Steer base"
         aria-label="Toggle base control"
@@ -6650,7 +6699,7 @@
         class:active={routesExpanded}
         onclick={() => {
           routesExpanded = !routesExpanded;
-          if (routesExpanded) baseExpanded = false;
+          if (routesExpanded) baseExpanded = anchorExpanded = false;
         }}
         data-tip="Routes"
         aria-label="Toggle routes panel"
@@ -6671,6 +6720,37 @@
           <circle cx="6" cy="19" r="3" />
           <path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15" />
           <circle cx="18" cy="5" r="3" />
+        </svg>
+      </button>
+    {/if}
+
+    {#if anchorOverlay}
+      <button
+        class="layers-toggle"
+        class:active={anchorExpanded}
+        class:anchor-alarming={anchorStatus?.alarm}
+        onclick={() => {
+          anchorExpanded = !anchorExpanded;
+          if (anchorExpanded) routesExpanded = baseExpanded = false;
+        }}
+        data-tip="Anchor alarm"
+        aria-label="Toggle anchor alarm"
+        aria-pressed={anchorExpanded}
+      >
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="15"
+          height="15"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="5" r="3" />
+          <path d="M12 22V8M5 12H2a10 10 0 0 0 20 0h-3" />
         </svg>
       </button>
     {/if}
@@ -7383,6 +7463,10 @@
   }
   .left-overlay.base-overlay {
     width: auto;
+  }
+  .left-toolbar button.anchor-alarming {
+    background: #dc2626;
+    color: white;
   }
 
   /* Sub-row for paired buttons inside the otherwise-vertical toolbar.
