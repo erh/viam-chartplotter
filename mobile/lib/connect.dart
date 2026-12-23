@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:viam_sdk/viam_sdk.dart';
 
 import 'auth/token_store.dart';
@@ -15,9 +16,13 @@ const kLastMachineKey = 'last_machine';
 /// Dials a machine's main part via app.viam.com signaling with a per-machine
 /// robot-owner API key — minted through the app API on first use, cached in
 /// [TokenStore], re-minted once if the stored key stops working, one retry
-/// on a dial timeout. Machine API keys are the credential signaling reliably
-/// accepts: it hangs on our OAuth app's access token, and robot secrets are
+/// on a dial timeout. Machine API keys are preferred: dials with our OAuth
+/// app's access token have been seen to hang, and robot secrets are
 /// deprecated (empty/disabled on newer machines).
+///
+/// Only an owner may create a key, though. For an operator app.viam.com
+/// refuses with PERMISSION_DENIED, so those users dial with their own
+/// [accessToken] instead, which carries exactly the access they were granted.
 ///
 /// No local/mDNS attempt: viam-server's `_rpc._tcp` advertisement is its
 /// internal signaling listener bound to the MACHINE'S OWN loopback (a
@@ -27,9 +32,21 @@ const kLastMachineKey = 'last_machine';
 /// dead endpoint. Cloud signaling is only the handshake — ICE still picks a
 /// direct LAN path when both peers are on the boat network.
 class MachineConnector {
-  MachineConnector({required this.viam});
+  MachineConnector({
+    required this.viam,
+    this.accessToken,
+    @visibleForTesting this.dialer = RobotClient.atAddress,
+  });
 
   final Viam viam;
+
+  /// The signed-in user's token, current as of this connect attempt. Used only
+  /// when the user isn't allowed to create a machine key.
+  final String? accessToken;
+
+  final Future<RobotClient> Function(String fqdn, RobotClientOptions options)
+      dialer;
+
   final TokenStore _storage = TokenStore();
 
   /// The main-part address this connector resolved (or was handed). Callers
@@ -70,7 +87,20 @@ class MachineConnector {
         } catch (_) {}
       }
     }
-    final minted = await _mintKey(robotId, orgId);
+    final token = accessToken;
+    final ({String id, String key}) minted;
+    try {
+      minted = await _mintKey(robotId, orgId);
+    } catch (e) {
+      if (token == null || !_isPermissionDenied(e)) rethrow;
+      try {
+        return await _dialWithToken(address, token);
+      } catch (e) {
+        throw Exception("couldn't reach the boat with your Viam sign-in. "
+            "It may be offline. If it's online, ask its owner to make you an "
+            'owner of this machine. ($e)');
+      }
+    }
     try {
       return await _dialWithKey(address, minted);
     } on TimeoutException {
@@ -95,6 +125,12 @@ class MachineConnector {
         s.contains('permission denied') ||
         s.contains('permission_denied') ||
         s.contains('unauthorized');
+  }
+
+  /// Whether app.viam.com knows who we are but won't let us do this.
+  static bool _isPermissionDenied(Object e) {
+    final s = e.toString().toLowerCase();
+    return s.contains('permission_denied') || s.contains('permission denied');
   }
 
   static String _storageKey(String robotId) => 'machine_api_key_$robotId';
@@ -137,8 +173,16 @@ class MachineConnector {
     return (id: resp.id, key: resp.key);
   }
 
-  Future<RobotClient> _dialWithKey(String fqdn, ({String id, String key}) k) {
-    final options = RobotClientOptions.withApiKey(k.id, k.key)
+  Future<RobotClient> _dialWithKey(String fqdn, ({String id, String key}) k) =>
+      _dial(fqdn, RobotClientOptions.withApiKey(k.id, k.key));
+
+  Future<RobotClient> _dialWithToken(String fqdn, String token) => _dial(
+        fqdn,
+        RobotClientOptions.withDialOptions(DialOptions()..accessToken = token),
+      );
+
+  Future<RobotClient> _dial(String fqdn, RobotClientOptions options) {
+    options
       ..dialOptions.attemptMdns = false
       // The SDK default is 3 attempts × 10 s, and a timed-out attempt
       // throws away ALL signaling/ICE progress and restarts the handshake
@@ -152,6 +196,6 @@ class MachineConnector {
       ..dialOptions.initialConnectionAttemptTimeout =
           const Duration(seconds: 25)
       ..dialOptions.timeout = const Duration(seconds: 25);
-    return RobotClient.atAddress(fqdn, options);
+    return dialer(fqdn, options);
   }
 }

@@ -158,7 +158,7 @@ class _ChartplotterAppState extends State<ChartplotterApp>
       // while the app was backgrounded used to turn every retry into a
       // permanent failure — the app would sit on "reconnecting…" forever with
       // no way out but a restart.
-      await _session.validAccessToken();
+      final token = await _session.validAccessToken();
       final viam = _session.viam;
       final raw = await TokenStore().read(key: kLastMachineKey);
       if (viam == null || raw == null) {
@@ -166,7 +166,7 @@ class _ChartplotterAppState extends State<ChartplotterApp>
       }
       final m = jsonDecode(raw) as Map<String, dynamic>;
       final cached = m['fqdn'];
-      return MachineConnector(viam: viam).connect(
+      return MachineConnector(viam: viam, accessToken: token).connect(
         m['robotId'] as String,
         m['orgId'] as String,
         cachedFqdn: cached is String && cached.isNotEmpty ? cached : null,
