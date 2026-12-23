@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart'
     show defaultTargetPlatform, kIsWeb, TargetPlatform;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
@@ -1416,7 +1417,12 @@ class _MapScreenState extends State<MapScreen> {
         WindOverlayController.weatherVisibleAtZoom(viewZoomNow);
     final weatherOn = _wind.on || _wind.wavesOn || _wind.isobarsOn;
     return LayoutBuilder(builder: (context, box) {
-      final tablet = box.maxWidth >= 840;
+      // Signed out there is no boat data to fill a side panel with.
+      final tablet = box.maxWidth >= 840 && widget.onSignIn == null;
+      final bottomLift = MediaQuery.paddingOf(context).bottom +
+          (weatherOn && weatherZoomOk
+              ? WindForecastBar.liftFor(box.maxWidth)
+              : 0);
       final chart = Stack(
         children: [
           FlutterMap(
@@ -1608,10 +1614,10 @@ class _MapScreenState extends State<MapScreen> {
                 ]),
               MapAttribution(
                   base: _base,
-                  liftPx: (_wind.on || _wind.wavesOn) ? 64 : 0),
+                  liftPx: bottomLift),
               // Scale bar in nm (J7), lifted clear of the wind slider.
               NauticalScalebar(
-                  liftPx: (_wind.on || _wind.wavesOn) ? 64 : 0),
+                  liftPx: bottomLift),
             ],
           ),
           // Top-left: compact connection status.
@@ -2004,10 +2010,10 @@ class _MapScreenState extends State<MapScreen> {
             ),
           // Wave-height legend (F3), above the forecast bar.
           if (_wind.wavesOn && weatherZoomOk)
-            const Positioned(
+            Positioned(
               left: 12,
-              bottom: 64,
-              child: SafeArea(child: WaveLegend()),
+              bottom: WindForecastBar.liftFor(box.maxWidth),
+              child: const SafeArea(child: WaveLegend()),
             ),
           // Zoomed past the weather gate (F8): say why the field is gone
           // rather than silently vanishing.
@@ -2059,7 +2065,11 @@ class _MapScreenState extends State<MapScreen> {
             ),
         ],
       );
-      return Scaffold(
+      // The charts are light, satellite imagery and night mode are dark.
+      final darkMap = _nightMode || _base.id == 'satellite';
+      return AnnotatedRegion<SystemUiOverlayStyle>(
+        value: darkMap ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
+        child: Scaffold(
         key: _scaffoldKey,
         endDrawer: tablet
             ? null
@@ -2095,6 +2105,7 @@ class _MapScreenState extends State<MapScreen> {
                 icon: const Icon(Icons.my_location),
                 label: const Text('Follow'),
               ),
+        ),
       );
     });
   }

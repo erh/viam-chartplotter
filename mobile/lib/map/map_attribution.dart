@@ -23,12 +23,12 @@ class MapAttribution extends StatelessWidget {
           alignment: Alignment.bottomLeft,
           child: Padding(
             padding: EdgeInsets.only(left: 12, bottom: 38 + liftPx),
-            child: Text(
-              mapAttributionFor(base),
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 9,
-                shadows: [Shadow(blurRadius: 2), Shadow(blurRadius: 4)],
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+              color: Colors.white70,
+              child: Text(
+                mapAttributionFor(base),
+                style: const TextStyle(color: Colors.black87, fontSize: 9),
               ),
             ),
           ),

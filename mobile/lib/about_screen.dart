@@ -28,7 +28,7 @@ class AboutScreen extends StatelessWidget {
           children: [
             ListTile(
               title: const Text('Checkmate Chart Plotter'),
-              subtitle: Text('Version ${Settings.instance.buildStamp}'),
+              subtitle: Text('Version ${Settings.instance.versionLabel}'),
             ),
             const ListTile(
               title: Text('Not a substitute for official charts'),
@@ -61,7 +61,7 @@ class AboutScreen extends StatelessWidget {
               onTap: () => showLicensePage(
                 context: context,
                 applicationName: 'Checkmate Chart Plotter',
-                applicationVersion: Settings.instance.buildStamp,
+                applicationVersion: Settings.instance.versionLabel,
               ),
             ),
           ],

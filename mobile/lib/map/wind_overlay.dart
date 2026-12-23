@@ -46,11 +46,15 @@ class WindOverlayController {
 
   /// Wind-kind entries for the picker (disabled ones included — they show
   /// greyed with their reason, matching the web's tooltip).
-  List<WeatherModel> get windModels =>
-      [for (final m in models) if (m.kind == 'wind') m];
+  List<WeatherModel> get windModels => [
+        for (final m in models)
+          if (m.kind == 'wind') m
+      ];
 
-  List<WeatherModel> get waveModels =>
-      [for (final m in models) if (m.kind == 'wave') m];
+  List<WeatherModel> get waveModels => [
+        for (final m in models)
+          if (m.kind == 'wave') m
+      ];
 
   // ---- wave overlay (F3) ------------------------------------------------
   // Waves ride the same 2-record U/V JSON as wind (the server re-stamps
@@ -63,9 +67,13 @@ class WindOverlayController {
 
   WeatherModel? _resolveWaveModel() {
     final wanted = Settings.instance.waveModel;
-    final usable = [for (final m in waveModels) if (!m.disabled) m];
+    final usable = [
+      for (final m in waveModels)
+        if (!m.disabled) m
+    ];
     if (usable.isEmpty) return null;
-    return usable.firstWhere((m) => m.name == wanted, orElse: () => usable.first);
+    return usable.firstWhere((m) => m.name == wanted,
+        orElse: () => usable.first);
   }
 
   /// Toggle the wave overlay; fetches the field on first use. Throws like
@@ -382,7 +390,6 @@ class WindOverlayController {
       waveFromDeg: waveFrom
     );
   }
-
 }
 
 /// Callout lines for a point weather sample (F7), formatted like the web's
@@ -417,6 +424,7 @@ class _ModelPicker extends StatelessWidget {
     required this.models,
     required this.enabled,
     required this.onPick,
+    this.fill = false,
   });
 
   final WeatherModel current;
@@ -424,12 +432,18 @@ class _ModelPicker extends StatelessWidget {
   final bool enabled;
   final ValueChanged<WeatherModel> onPick;
 
+  /// Take the parent's width and cut a long name short, instead of sizing to
+  /// the longest name.
+  final bool fill;
+
   @override
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.only(left: 6),
       child: DropdownButton<String>(
         value: current.name,
+        isExpanded: fill,
+        menuWidth: fill ? 280 : null,
         dropdownColor: Colors.black87,
         underline: const SizedBox.shrink(),
         isDense: true,
@@ -459,10 +473,13 @@ class _ModelPicker extends StatelessWidget {
         ],
         selectedItemBuilder: (_) => [
           for (final m in models)
-            Center(
+            Align(
+                alignment:
+                    fill ? AlignmentDirectional.centerStart : Alignment.center,
                 child: Text(m.displayName,
-                    style:
-                        const TextStyle(color: Colors.white, fontSize: 13))),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Colors.white, fontSize: 13))),
         ],
         onChanged: !enabled
             ? null
@@ -560,72 +577,104 @@ class WindForecastBar extends StatelessWidget {
   final bool playing;
   final VoidCallback? onPlay;
 
+  /// Below this width the slider gets its own row under the buttons and
+  /// pickers. With two
+  /// long model names, one row leaves the slider too little even on an iPad.
+  static const double _stackBelow = 960;
+
+  /// Horizontal space the map screen keeps free around the bar.
+  static const double sideInset = 12 + 76;
+
+  /// How far overlays above the bar must be raised on a [chartWidth] chart.
+  static double liftFor(double chartWidth) =>
+      chartWidth - sideInset < _stackBelow ? 100 : 64;
+
   @override
   Widget build(BuildContext context) {
     final divisions =
         ((model.maxFh - model.minFh) / (model.stepFh > 0 ? model.stepFh : 3))
             .round();
     int snap(double v) => model.clampFh(v.round());
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
-      decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.6),
-        borderRadius: BorderRadius.circular(24),
-      ),
-      child: Row(
-        children: [
-          SizedBox(
-            width: 18,
-            height: 18,
-            child: loading
-                ? const CircularProgressIndicator(
-                    strokeWidth: 2, color: Colors.white)
-                : const Icon(Icons.air, color: Colors.white, size: 18),
-          ),
-          // Forecast time-lapse (windy-style): step the next 24 h and loop.
-          if (onPlay != null)
-            IconButton(
-              visualDensity: VisualDensity.compact,
-              icon: Icon(
-                playing ? Icons.pause_circle : Icons.play_circle,
-                color: Colors.white,
-                size: 22,
-              ),
-              tooltip: playing ? 'Pause' : 'Play next 24 h',
-              onPressed: onPlay,
+    return LayoutBuilder(builder: (context, box) {
+      final stacked = box.maxWidth < _stackBelow;
+      Widget picker(WeatherModel current, List<WeatherModel> models,
+          ValueChanged<WeatherModel> onPick) {
+        final p = _ModelPicker(
+            current: current,
+            models: models,
+            enabled: !loading,
+            onPick: onPick,
+            fill: stacked);
+        return stacked ? Expanded(child: p) : p;
+      }
+
+      final hasPicker = (models.length > 1 && onModel != null) ||
+          (waveModel != null && waveModels.length > 1 && onWaveModel != null);
+      final controls = <Widget>[
+        SizedBox(
+          width: 18,
+          height: 18,
+          child: loading
+              ? const CircularProgressIndicator(
+                  strokeWidth: 2, color: Colors.white)
+              : const Icon(Icons.air, color: Colors.white, size: 18),
+        ),
+        // Forecast time-lapse (windy-style): step the next 24 h and loop.
+        if (onPlay != null)
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            icon: Icon(
+              playing ? Icons.pause_circle : Icons.play_circle,
+              color: Colors.white,
+              size: 22,
             ),
-          // Model pickers (F2 wind / F3 wave), only when there's a real
-          // choice (web parity).
-          if (models.length > 1 && onModel != null)
-            _ModelPicker(
-                current: model, models: models,
-                enabled: !loading, onPick: onModel!),
-          if (waveModel != null && waveModels.length > 1 && onWaveModel != null)
-            _ModelPicker(
-                current: waveModel!, models: waveModels,
-                enabled: !loading, onPick: onWaveModel!),
-          SizedBox(
-            width: 48,
-            child: Text(
-              fh == 0 ? 'now' : '+${fh}h',
-              textAlign: TextAlign.center,
-              style: const TextStyle(color: Colors.white, fontSize: 13),
-            ),
+            tooltip: playing ? 'Pause' : 'Play next 24 h',
+            onPressed: onPlay,
           ),
-          Expanded(
-            child: Slider(
-              value: fh.toDouble().clamp(
-                  model.minFh.toDouble(), model.maxFh.toDouble()),
-              min: model.minFh.toDouble(),
-              max: model.maxFh.toDouble(),
-              divisions: divisions > 0 ? divisions : null,
-              label: fh == 0 ? 'now' : '+${fh}h',
-              onChanged: (v) => onScrub(snap(v)),
-              onChangeEnd: (v) => onCommit(snap(v)),
-            ),
+        // Model pickers (F2 wind / F3 wave), only when there's a real
+        // choice (web parity).
+        if (models.length > 1 && onModel != null)
+          picker(model, models, onModel!),
+        if (waveModel != null && waveModels.length > 1 && onWaveModel != null)
+          picker(waveModel!, waveModels, onWaveModel!),
+        SizedBox(
+          width: 48,
+          child: Text(
+            fh == 0 ? 'now' : '+${fh}h',
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: Colors.white, fontSize: 13),
           ),
-        ],
-      ),
-    );
+        ),
+      ];
+      final slider = Slider(
+        value:
+            fh.toDouble().clamp(model.minFh.toDouble(), model.maxFh.toDouble()),
+        min: model.minFh.toDouble(),
+        max: model.maxFh.toDouble(),
+        divisions: divisions > 0 ? divisions : null,
+        label: fh == 0 ? 'now' : '+${fh}h',
+        onChanged: (v) => onScrub(snap(v)),
+        onChangeEnd: (v) => onCommit(snap(v)),
+      );
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.6),
+          borderRadius: BorderRadius.circular(24),
+        ),
+        child: stacked
+            ? Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(children: [
+                    ...controls,
+                    if (!hasPicker) const Spacer(),
+                  ]),
+                  SizedBox(height: 36, child: slider),
+                ],
+              )
+            : Row(children: [...controls, Expanded(child: slider)]),
+      );
+    });
   }
 }

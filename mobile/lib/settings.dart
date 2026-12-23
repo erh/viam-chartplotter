@@ -29,6 +29,13 @@ class Settings {
   /// (or future disk) cache.
   final String buildStamp;
 
+  /// [buildStamp] for people: without the build number when it only repeats
+  /// the version, as it does when pubspec.yaml sets none.
+  String get versionLabel {
+    final parts = buildStamp.split('+');
+    return parts.length == 2 && parts[0] == parts[1] ? parts[0] : buildStamp;
+  }
+
   static Future<Settings> init() async {
     final prefs = await SharedPreferences.getInstance();
     String stamp = 'dev';
