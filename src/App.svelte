@@ -67,7 +67,7 @@
   // once-a-second cloud loop doesn't re-request unchanged fragments.
   const fragmentConfigCache = new Map<string, any>();
 
-  // Last reading of the machine's anchor-alarm sensor; null until one arrives
+  // Last status of the chartplotter's anchor alarm; null until one arrives
   // and whenever it can't be read.
   let anchorStatus = $state<AnchorStatus | null>(null);
 
@@ -518,8 +518,8 @@
     }
 
     if (globalConfig.anchorAlarmName != "") {
-      new VIAM.SensorClient(client, globalConfig.anchorAlarmName)
-        .getReadings()
+      new VIAM.GenericComponentClient(client, globalConfig.anchorAlarmName)
+        .doCommand(VIAM.Struct.fromJson({ anchor_status: true }))
         .then((r) => (anchorStatus = parseAnchorReadings(r)))
         .catch((e) => {
           anchorStatus = null;
@@ -1123,12 +1123,6 @@
       "sensor",
       /\badsb$/
     );
-    globalConfig.anchorAlarmName = filterResourcesFirstMatchingName(
-      resources,
-      "component",
-      "sensor",
-      /\banchor[-_ ]?alarm$/i
-    );
     globalConfig.airstreamName = filterResourcesFirstMatchingName(
       resources,
       "component",
@@ -1208,6 +1202,7 @@
     console.log("globalConfig", $state.snapshot(globalConfig));
 
     await discoverAreas(client, resources);
+    await discoverAnchorAlarm(client, resources);
 
     await reportDisplayResources(client, resources);
   }
@@ -1265,6 +1260,26 @@
       }
     }
     globalConfig.aisWebSenderNames = found.sort();
+  }
+
+  // Find the chartplotter component, which runs the anchor alarm. Same probing
+  // as above: only it answers "anchor_status" with an anchor alarm's readings.
+  async function discoverAnchorAlarm(client: VIAM.RobotClient, resources) {
+    for (const r of filterResources(resources, "component", "generic", null)) {
+      try {
+        const resp = await new VIAM.GenericComponentClient(client, r.name).doCommand(
+          VIAM.Struct.fromJson({ anchor_status: true })
+        );
+        if (parseAnchorReadings(resp)) {
+          globalConfig.anchorAlarmName = r.name;
+          return;
+        }
+      } catch (e) {
+        // Not a chartplotter, or one too old for the anchor alarm — skip.
+      }
+    }
+    globalConfig.anchorAlarmName = "";
+    anchorStatus = null;
   }
 
   // Discover `area` components on the machine and load their region
@@ -3063,9 +3078,10 @@
 
   async function anchorCommand(cmd: Record<string, any>) {
     if (!globalClient) throw new Error("Not connected to the boat.");
-    const r = await new VIAM.SensorClient(globalClient, globalConfig.anchorAlarmName).doCommand(
-      VIAM.Struct.fromJson(cmd)
-    );
+    const r = await new VIAM.GenericComponentClient(
+      globalClient,
+      globalConfig.anchorAlarmName
+    ).doCommand(VIAM.Struct.fromJson(cmd));
     anchorStatus = parseAnchorReadings(r);
   }
 

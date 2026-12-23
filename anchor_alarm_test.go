@@ -11,9 +11,7 @@ import (
 	geo "github.com/kellydunn/golang-geo"
 
 	"go.viam.com/rdk/components/movementsensor"
-	"go.viam.com/rdk/components/sensor"
 	"go.viam.com/rdk/logging"
-	"go.viam.com/rdk/resource"
 	"go.viam.com/rdk/testutils/inject"
 )
 
@@ -135,34 +133,36 @@ func (f *fakeGPS) set(lat float64, err error) {
 	f.lat, f.err = lat, err
 }
 
-func startAnchorAlarm(t *testing.T, gps *fakeGPS, cfg *AnchorAlarmConfig) sensor.Sensor {
-	t.Helper()
-	deps := resource.Dependencies{}
-	if gps != nil {
-		ms := inject.NewMovementSensor("gps")
-		ms.PositionFunc = func(ctx context.Context, extra map[string]interface{}) (*geo.Point, float64, error) {
-			gps.mu.Lock()
-			defer gps.mu.Unlock()
-			return geo.NewPoint(gps.lat, testAnchorLng), 0, gps.err
-		}
-		deps[movementsensor.Named("gps")] = ms
+func (f *fakeGPS) sensor() movementsensor.MovementSensor {
+	ms := inject.NewMovementSensor("gps")
+	ms.PositionFunc = func(ctx context.Context, extra map[string]interface{}) (*geo.Point, float64, error) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return geo.NewPoint(f.lat, testAnchorLng), 0, f.err
 	}
-	conf := resource.Config{Name: "anchor-alarm", API: sensor.API, Model: AnchorAlarmModel, ConvertedAttributes: cfg}
-	s, err := newAnchorAlarm(context.Background(), deps, conf, logging.NewTestLogger(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return s
+	return ms
 }
 
-func waitForReading(t *testing.T, s sensor.Sensor, key string, want interface{}) map[string]interface{} {
+func newTestAnchorAlarm(t *testing.T, gps *fakeGPS, path string, delay, gpsTimeout time.Duration) *anchorAlarm {
+	t.Helper()
+	get := func() movementsensor.MovementSensor { return nil }
+	if gps != nil {
+		get = gps.sensor
+	}
+	return startAnchorAlarm(get, path, delay, gpsTimeout, logging.NewTestLogger(t))
+}
+
+// do sends one of the alarm's DoCommands.
+func (a *anchorAlarm) do(cmd map[string]interface{}) (map[string]interface{}, error) {
+	r, _, err := a.command(cmd)
+	return r, err
+}
+
+func waitForReading(t *testing.T, s *anchorAlarm, key string, want interface{}) map[string]interface{} {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		r, err := s.Readings(context.Background(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		r := s.readings()
 		if r[key] == want {
 			return r
 		}
@@ -174,14 +174,12 @@ func waitForReading(t *testing.T, s sensor.Sensor, key string, want interface{})
 }
 
 func TestAnchorAlarmEndToEnd(t *testing.T) {
-	ctx := context.Background()
 	gps := &fakeGPS{err: errors.New("no data for gps yet")}
-	cfg := &AnchorAlarmConfig{
-		MovementSensor: "gps", DelayS: 0.1, DataPath: filepath.Join(t.TempDir(), "sub", "anchor.json"),
-	}
-	s := startAnchorAlarm(t, gps, cfg)
+	path := filepath.Join(t.TempDir(), "sub", "anchor.json")
+	const delay = 100 * time.Millisecond
+	s := newTestAnchorAlarm(t, gps, path, delay, time.Minute)
 
-	if _, err := s.DoCommand(ctx, map[string]interface{}{"set_anchor": map[string]interface{}{}}); err == nil {
+	if _, err := s.do(map[string]interface{}{"set_anchor": map[string]interface{}{}}); err == nil {
 		t.Fatal("setting the anchor at the boat without GPS should fail")
 	}
 	for _, bad := range []map[string]interface{}{
@@ -189,17 +187,23 @@ func TestAnchorAlarmEndToEnd(t *testing.T) {
 		{"set_anchor": map[string]interface{}{"latitude": 41.0}},
 		{"set_anchor": map[string]interface{}{"latitude": 95.0, "longitude": 0.0}},
 		{"set_anchor": map[string]interface{}{"latitude": 41.0, "longitude": -71.0, "radius_m": 1.0}},
-		{"get_area": true},
 	} {
-		if _, err := s.DoCommand(ctx, bad); err == nil {
+		if _, err := s.do(bad); err == nil {
 			t.Fatalf("%v should have failed", bad)
 		}
+	}
+
+	if _, ok, err := s.command(map[string]interface{}{"get_area": true}); ok || err != nil {
+		t.Fatalf("someone else's command: %v %v", ok, err)
+	}
+	if r, err := s.do(map[string]interface{}{"anchor_status": true}); err != nil || r["armed"] != false {
+		t.Fatalf("anchor_status: %v %v", r, err)
 	}
 
 	gps.set(testAnchorLat, nil)
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		r, err := s.DoCommand(ctx, map[string]interface{}{"set_anchor": map[string]interface{}{"radius_m": 40.0}})
+		r, err := s.do(map[string]interface{}{"set_anchor": map[string]interface{}{"radius_m": 40.0}})
 		if err == nil {
 			if r["armed"] != true || r["radius_m"] != 40.0 || r["anchor_latitude"] != testAnchorLat {
 				t.Fatalf("set_anchor: %v", r)
@@ -216,56 +220,32 @@ func TestAnchorAlarmEndToEnd(t *testing.T) {
 	if r := waitForReading(t, s, "alarm", true); r["reason"] != anchorReasonDragging {
 		t.Fatalf("reason: %v", r)
 	}
-	if err := s.Close(ctx); err != nil {
-		t.Fatal(err)
-	}
+	s.close()
 
 	// The anchor survives a restart, and the alarm comes back by itself.
-	s = startAnchorAlarm(t, gps, cfg)
+	s = newTestAnchorAlarm(t, gps, path, delay, time.Minute)
 	if r := waitForReading(t, s, "alarm", true); r["radius_m"] != 40.0 {
 		t.Fatalf("after restart: %v", r)
 	}
-	if r, err := s.DoCommand(ctx, map[string]interface{}{"clear_anchor": true}); err != nil || r["alarm"] != false {
+	if r, err := s.do(map[string]interface{}{"clear_anchor": true}); err != nil || r["alarm"] != false {
 		t.Fatalf("clear: %v %v", err, r)
 	}
-	if err := s.Close(ctx); err != nil {
-		t.Fatal(err)
-	}
-	s = startAnchorAlarm(t, gps, cfg)
-	defer s.Close(ctx)
+	s.close()
+	s = newTestAnchorAlarm(t, gps, path, delay, time.Minute)
+	defer s.close()
 	waitForReading(t, s, "armed", false)
 }
 
 // With its movement sensor missing altogether the alarm still runs and says so.
 func TestAnchorAlarmMissingMovementSensor(t *testing.T) {
-	ctx := context.Background()
-	s := startAnchorAlarm(t, nil, &AnchorAlarmConfig{
-		MovementSensor: "gps", GPSTimeoutS: 0.1, DataPath: filepath.Join(t.TempDir(), "anchor.json"),
-	})
-	defer s.Close(ctx)
-	if _, err := s.DoCommand(ctx, map[string]interface{}{"set_anchor": map[string]interface{}{
+	s := newTestAnchorAlarm(t, nil, filepath.Join(t.TempDir(), "anchor.json"), time.Second, 100*time.Millisecond)
+	defer s.close()
+	if _, err := s.do(map[string]interface{}{"set_anchor": map[string]interface{}{
 		"latitude": testAnchorLat, "longitude": testAnchorLng,
 	}}); err != nil {
 		t.Fatal(err)
 	}
 	if r := waitForReading(t, s, "alarm", true); r["reason"] != anchorReasonNoGPS {
 		t.Fatalf("reason: %v", r)
-	}
-}
-
-func TestAnchorAlarmValidate(t *testing.T) {
-	_, opt, err := (&AnchorAlarmConfig{MovementSensor: "gps"}).Validate("p")
-	if err != nil || len(opt) != 1 || opt[0] != "gps" {
-		t.Fatalf("minimal config: %v %v", opt, err)
-	}
-	for _, bad := range []AnchorAlarmConfig{
-		{},
-		{MovementSensor: "gps", RadiusM: 1},
-		{MovementSensor: "gps", DelayS: -1},
-		{MovementSensor: "gps", GPSTimeoutS: -1},
-	} {
-		if _, _, err := bad.Validate("p"); err == nil {
-			t.Errorf("%+v should be invalid", bad)
-		}
 	}
 }

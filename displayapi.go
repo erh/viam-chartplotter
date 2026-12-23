@@ -9,7 +9,7 @@ package vc
 //	GET /api/info               what's configured (capability probe)
 //	GET /api/state              position / heading / SOG / depth
 //	GET /api/route              nav-system route + nav-service waypoints
-//	GET /api/anchor             the anchor alarm's readings
+//	GET /api/anchor             the anchor alarm's status
 //	GET /api/track              recent own-boat track (in-memory, 24h)
 //	GET /api/camera/{name}.jpg  latest frame from the named camera
 //
@@ -72,6 +72,8 @@ type DisplayAPI struct {
 	cameras map[string]camera.Camera
 
 	cameraNames []string // sorted, for /api/info
+
+	anchor *anchorAlarm // set by newServer; nil in a bare display API
 
 	// Movement sensor's configured name; the cloud track seed queries
 	// captured data by its component name.
@@ -163,9 +165,12 @@ func NewDisplayAPI(deps resource.Dependencies, cfg *ChartplotterConfig, logger l
 	return a
 }
 
-// Close stops the background track recorder, if running, and any machine
-// client dialed to resolve web-picked fallback resources.
+// Close stops the anchor alarm and the background track recorder, if running,
+// and any machine client dialed to resolve web-picked fallback resources.
 func (a *DisplayAPI) Close() {
+	if a.anchor != nil {
+		a.anchor.close()
+	}
 	if a.trackCancel != nil {
 		a.trackCancel()
 		<-a.trackDone
@@ -338,6 +343,13 @@ func (a *DisplayAPI) currentMS() movementsensor.MovementSensor {
 	a.fbMu.Lock()
 	defer a.fbMu.Unlock()
 	return a.fbMS
+}
+
+// anchorGPS is currentMS for the anchor alarm, which polls on its own rather
+// than from an /api request, so it has to pick up the web app's picks itself.
+func (a *DisplayAPI) anchorGPS() movementsensor.MovementSensor {
+	a.refreshFallback()
+	return a.currentMS()
 }
 
 func (a *DisplayAPI) currentDepth() sensor.Sensor {
@@ -788,20 +800,13 @@ func (a *DisplayAPI) recordTrackPoint(p trackPoint) {
 	}
 }
 
-// handleAnchor returns the anchor alarm's readings as they are. It needs no
-// config: the alarm is found in this process.
+// handleAnchor returns the anchor alarm's status.
 func (a *DisplayAPI) handleAnchor(w http.ResponseWriter, r *http.Request) {
-	alarm := currentAnchorAlarm.Load()
-	if alarm == nil {
-		writeAPIJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "no anchor-alarm configured"})
+	if a.anchor == nil {
+		writeAPIJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "no anchor alarm"})
 		return
 	}
-	readings, err := alarm.Readings(r.Context(), nil)
-	if err != nil {
-		writeAPIJSON(w, http.StatusBadGateway, map[string]any{"error": "anchor alarm: " + err.Error()})
-		return
-	}
-	writeAPIJSON(w, http.StatusOK, readings)
+	writeAPIJSON(w, http.StatusOK, a.anchor.readings())
 }
 
 // handleTrack returns the recorded own-boat track, oldest first.

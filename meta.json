@@ -32,8 +32,8 @@
     {
       "api": "rdk:component:sensor",
       "model": "erh:viam-chartplotter:anchor-alarm",
-      "description": "Anchor alarm: set the anchor from the chartplotter app, and its `alarm` reading goes true when the boat drags outside the radius or loses GPS. Point a Viam trigger at it to get notified.",
-      "markdown_link": "README.md#anchor-alarm"
+      "description": "The chartplotter's anchor alarm as a sensor, so a Viam trigger can alert on its `alarm` reading. Only needed for alerts; the alarm itself is built into the chartplotter.",
+      "markdown_link": "README.md#getting-notified"
     },
     {
       "api": "rdk:component:generic",

@@ -109,6 +109,8 @@ func newServer(ctx context.Context, deps resource.Dependencies, config resource.
 		return nil, err
 	}
 	api := NewDisplayAPI(deps, cfg, logger.Sublogger("displayApi"))
+	api.anchor = startAnchorAlarm(api.anchorGPS, anchorPath(config.ResourceName().Name),
+		defaultAnchorDelay, defaultAnchorGPSTimeout, logger.Sublogger("anchor"))
 	port := config.Attributes.Int("port", 8888)
 	cacheDir := config.Attributes.String("noaa_cache_dir")
 	cacheMaxBytes := int64(config.Attributes.Int("noaa_cache_max_bytes", 0))
@@ -142,7 +144,12 @@ func newServer(ctx context.Context, deps resource.Dependencies, config resource.
 	// chart — no boat marker, AIS, navigation, camera, or app panels. Exposed via
 	// /app-config; the frontend also auto-enters it when no host is resolvable.
 	chartOnly := config.Attributes.Bool("chart_only", false)
-	return StartChartplotterServer(config.ResourceName(), dist, logger, port, cacheDir, cacheMaxBytes, draftFt, idealDepthFt, myBoatIcon, mongoURI, mongoDB, mongoColl, tileServerBaseURL, chartOnly, api)
+	res, err := StartChartplotterServer(config.ResourceName(), dist, logger, port, cacheDir, cacheMaxBytes, draftFt, idealDepthFt, myBoatIcon, mongoURI, mongoDB, mongoColl, tileServerBaseURL, chartOnly, api)
+	if err != nil {
+		api.Close()
+		return nil, err
+	}
+	return res, nil
 }
 
 // mdnsInstanceName returns the Bonjour instance name for the display
@@ -635,7 +642,13 @@ func (r *chartplotterResource) Close(ctx context.Context) error {
 	return err
 }
 
+// DoCommand handles the anchor alarm's commands (anchorAlarm.command).
 func (r *chartplotterResource) DoCommand(ctx context.Context, cmd map[string]any) (map[string]any, error) {
+	if r.api != nil && r.api.anchor != nil {
+		if out, ok, err := r.api.anchor.command(cmd); ok {
+			return out, err
+		}
+	}
 	return nil, nil
 }
 

@@ -14,7 +14,7 @@ class AnchorSheet extends StatefulWidget {
 
   final BoatState state;
 
-  /// Sends one DoCommand to the sensor; throws if the boat refuses it.
+  /// Sends one DoCommand to the boat; throws if the boat refuses it.
   final Future<void> Function(Map<String, dynamic> cmd) send;
 
   @override

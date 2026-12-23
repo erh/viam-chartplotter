@@ -317,8 +317,7 @@ class ViamConnection {
     await _discoverAisWebSenders(robot);
     await _discoverAreas(robot);
     _routeSensorName = _discoverSensorEndingWith(robot, 'route');
-    final anchorNames = _discoverSensorsWhere(robot, anchorAlarmName.hasMatch);
-    _anchorAlarmName = anchorNames.isEmpty ? null : anchorNames.first;
+    _anchorAlarmName = await _discoverAnchorAlarm(robot);
     _spotZeroFwName = _discoverSensorByName(robot, 'spotzero-fw', '');
     _spotZeroSwName = _discoverSensorByName(robot, 'spotzero-sw', '');
     _seakeeperName = _discoverSensorByName(robot, 'seakeeper', '');
@@ -379,9 +378,8 @@ class ViamConnection {
     try {
       final robot = _robot;
       if (robot == null) throw StateError('Not connected');
-      final r = await Sensor.fromRobot(robot, name)
-          .readings()
-          .timeout(_sensorTimeout);
+      final r = await Generic.fromRobot(robot, name)
+          .doCommand({'anchor_status': true}).timeout(_sensorTimeout);
       state.setAnchor(parseAnchorReadings(r));
       _anchorMisses = 0;
     } catch (_) {
@@ -393,14 +391,14 @@ class ViamConnection {
     }
   }
 
-  /// Set, change or clear the anchor. The reply is the sensor's new readings.
+  /// Set, change or clear the anchor. The reply is the new status.
   Future<void> anchorCommand(Map<String, dynamic> cmd) async {
     final robot = _robot;
     final name = _anchorAlarmName;
     if (robot == null || name == null) {
       throw StateError('Not connected to the boat');
     }
-    final r = await Sensor.fromRobot(robot, name)
+    final r = await Generic.fromRobot(robot, name)
         .doCommand(cmd)
         .timeout(_sensorTimeout);
     state.setAnchor(parseAnchorReadings(r));
@@ -1203,6 +1201,27 @@ class ViamConnection {
       for (final a in found)
         if (a != null && a.geoms.isNotEmpty) a
     ]..sort((x, y) => x.name.compareTo(y.name)));
+  }
+
+  /// The chartplotter component, which runs the anchor alarm: the only generic
+  /// that answers 'anchor_status' with one (mirrors the web app's
+  /// discoverAnchorAlarm).
+  Future<String?> _discoverAnchorAlarm(RobotClient robot) async {
+    final generics = <String>[];
+    try {
+      for (final rn in robot.resourceNames) {
+        if (rn.subtype == 'generic') generics.add(rn.name);
+      }
+    } catch (_) {}
+    final found = await Future.wait([
+      for (final name in generics)
+        Generic.fromRobot(robot, name)
+            .doCommand({'anchor_status': true})
+            .timeout(_sensorTimeout)
+            .then<String?>((r) => parseAnchorReadings(r) == null ? null : name)
+            .catchError((_) => null),
+    ]);
+    return found.nonNulls.firstOrNull;
   }
 
   /// ais-web-senders aren't exposed via resourceNames' subtypes, so probe

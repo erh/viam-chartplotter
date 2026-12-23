@@ -18,8 +18,8 @@ func main() {
 		// area: a generic component describing a region (geojson or
 		// center+radius) + color that the chartplotter draws as an overlay.
 		resource.APIModel{generic.API, vc.AreaModel},
-		// anchor-alarm: a sensor whose `alarm` reading goes true when the
-		// boat leaves the anchor circle set from the web app.
+		// anchor-alarm: the chartplotter's anchor alarm as a sensor, for
+		// cloud alerts.
 		resource.APIModel{sensor.API, vc.AnchorAlarmModel},
 		// datasync keeps the noaa collection current (periodic catalog
 		// refresh + ENC sync→ingest of every cell worldwide); weathersync

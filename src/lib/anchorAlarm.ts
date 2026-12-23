@@ -1,5 +1,5 @@
 // Pure logic for the anchor alarm (AnchorPanel.svelte and the map overlay):
-// the erh:viam-chartplotter:anchor-alarm sensor's readings, in metres on the
+// the chartplotter component's anchor_status reply, in metres on the
 // wire and feet on screen.
 
 const FEET_PER_METRE = 3.28084;

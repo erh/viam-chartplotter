@@ -1,14 +1,10 @@
 import 'package:latlong2/latlong.dart';
 
 // Port of the web's src/lib/anchorAlarm.ts — keep the two in sync. The
-// erh:viam-chartplotter:anchor-alarm sensor's readings: metres on the wire,
-// feet on screen.
+// chartplotter component's anchor_status reply: metres on the wire, feet on
+// screen.
 
 const double _feetPerMetre = 3.28084;
-
-/// The sensor is found by name, with the same pattern as the web app.
-final RegExp anchorAlarmName =
-    RegExp(r'\banchor[-_ ]?alarm$', caseSensitive: false);
 
 class AnchorStatus {
   const AnchorStatus({
