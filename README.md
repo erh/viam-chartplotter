@@ -341,7 +341,7 @@ Viam triggers fire on data that has synced to the cloud, so the machine needs:
       "conditional": {
         "data_capture_method": "sensor:anchor-alarm:Readings",
         "condition": {
-          "evals": [{ "operator": "eq", "value": { "readings.alarm": true } }]
+          "evals": [{ "operator": "eq", "value": { "alarm": true } }]
         }
       }
     },
@@ -361,7 +361,8 @@ Viam triggers fire on data that has synced to the cloud, so the machine needs:
 ]
 ```
 
-Pushes go to the Viam mobile app. There is no built-in text message: to text people, add a
+The key is `alarm`, not `readings.alarm`, which never matches. Pushes go to the
+Viam mobile app. There is no built-in text message: to text people, add a
 `webhook` that calls a service that sends SMS, such as a Twilio function.
 
 ### display API (LAN thin clients)
