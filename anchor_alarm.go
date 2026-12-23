@@ -7,21 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/pkg/errors"
 
 	"go.viam.com/rdk/components/movementsensor"
-	"go.viam.com/rdk/components/sensor"
 	"go.viam.com/rdk/logging"
-	"go.viam.com/rdk/resource"
 )
-
-// AnchorAlarmModel is a sensor that watches the boat's position against a
-// dropped anchor. The anchor is set from the web app (DoCommand) and its
-// `alarm` reading is what a Viam trigger alerts on.
-var AnchorAlarmModel = resource.ModelNamespace("erh").WithFamily("viam-chartplotter").WithModel("anchor-alarm")
 
 const (
 	defaultAnchorRadiusM = 50.0
@@ -42,51 +34,6 @@ const (
 	anchorReasonDragging = "outside_radius"
 	anchorReasonNoGPS    = "no_gps"
 )
-
-func init() {
-	resource.RegisterComponent(
-		sensor.API,
-		AnchorAlarmModel,
-		resource.Registration[sensor.Sensor, *AnchorAlarmConfig]{
-			Constructor: newAnchorAlarm,
-		})
-}
-
-// AnchorAlarmConfig configures the anchor alarm. The anchor position itself
-// isn't configuration: it's set from the app and persisted at DataPath
-// (default "<user-cache-dir>/viam-chartplotter/anchor/<resource_name>.json").
-//
-// RadiusM is the radius used when the app doesn't give one. DelayS is how long
-// the boat must stay outside the radius before the alarm goes on, and back
-// inside before it goes off, so one bad fix doesn't wake anybody. GPSTimeoutS
-// is how long the GPS may be missing before that raises the alarm too.
-type AnchorAlarmConfig struct {
-	MovementSensor string  `json:"movement_sensor"`
-	RadiusM        float64 `json:"radius_m,omitempty"`
-	DelayS         float64 `json:"delay_s,omitempty"`
-	GPSTimeoutS    float64 `json:"gps_timeout_s,omitempty"`
-	DataPath       string  `json:"data_path,omitempty"`
-}
-
-// Validate declares the movement sensor as an optional dependency: if it is
-// down, the alarm must still run so it can report no_gps.
-func (cfg *AnchorAlarmConfig) Validate(path string) ([]string, []string, error) {
-	if cfg.MovementSensor == "" {
-		return nil, nil, errors.Errorf("%s: movement_sensor is required", path)
-	}
-	if cfg.RadiusM != 0 {
-		if err := validateAnchorRadius(cfg.RadiusM); err != nil {
-			return nil, nil, errors.Wrap(err, path)
-		}
-	}
-	if !(cfg.DelayS >= 0 && cfg.DelayS <= 600) {
-		return nil, nil, errors.Errorf("%s: delay_s must be 0..600 seconds", path)
-	}
-	if !(cfg.GPSTimeoutS >= 0 && cfg.GPSTimeoutS <= 3600) {
-		return nil, nil, errors.Errorf("%s: gps_timeout_s must be 0..3600 seconds", path)
-	}
-	return nil, []string{cfg.MovementSensor}, nil
-}
 
 func validateAnchorRadius(r float64) error {
 	if !(r >= minAnchorRadiusM && r <= maxAnchorRadiusM) {
@@ -173,7 +120,7 @@ func (w *anchorWatch) gpsOK(now time.Time) bool {
 	return !w.lastFix.IsZero() && now.Sub(w.lastFix) <= w.gpsTimeout
 }
 
-// readings is the sensor's output. `armed`, `alarm` and `reason` are always
+// readings is the alarm's status. `armed`, `alarm` and `reason` are always
 // there; the rest only while an anchor is set.
 func (w *anchorWatch) readings(now time.Time) map[string]interface{} {
 	out := map[string]interface{}{"armed": w.anchor != nil, "alarm": false, "reason": ""}
@@ -202,19 +149,12 @@ func (w *anchorWatch) readings(now time.Time) map[string]interface{} {
 	return out
 }
 
-// currentAnchorAlarm is the machine's anchor alarm, for the display API
-// (displayapi.go): a separate resource in the same module process.
-var currentAnchorAlarm atomic.Pointer[anchorAlarm]
-
-// anchorAlarm polls the movement sensor and keeps an anchorWatch current.
+// anchorAlarm is the chartplotter's anchor watch: it polls the GPS and keeps an
+// anchorWatch current. The app sets it through the chartplotter's DoCommand.
 type anchorAlarm struct {
-	resource.AlwaysRebuild
-
-	name          resource.Name
-	logger        logging.Logger
-	ms            movementsensor.MovementSensor // nil when it isn't available
-	path          string
-	defaultRadius float64
+	logger logging.Logger
+	gps    func() movementsensor.MovementSensor // nil result: none available
+	path   string
 
 	mu    sync.Mutex
 	watch anchorWatch
@@ -223,51 +163,36 @@ type anchorAlarm struct {
 	done   chan struct{}
 }
 
-func newAnchorAlarm(
-	ctx context.Context, deps resource.Dependencies, conf resource.Config, logger logging.Logger,
-) (sensor.Sensor, error) {
-	cfg, err := resource.NativeConfig[*AnchorAlarmConfig](conf)
+// anchorPath is where a chartplotter keeps its anchor across restarts.
+func anchorPath(name string) string {
+	return filepath.Join(resolveCacheRoot(""), "anchor", name+".json")
+}
+
+// startAnchorAlarm restores the anchor saved at path, if any, and starts
+// watching. An unreadable file is logged, not fatal: the charts must still come
+// up.
+func startAnchorAlarm(
+	gps func() movementsensor.MovementSensor, path string, delay, gpsTimeout time.Duration, logger logging.Logger,
+) *anchorAlarm {
+	saved, err := loadAnchor(path)
 	if err != nil {
-		return nil, err
+		logger.Errorf("anchor alarm is NOT set: could not load the saved anchor from %q: %v", path, err)
 	}
 	a := &anchorAlarm{
-		name:          conf.ResourceName(),
-		logger:        logger,
-		path:          cfg.DataPath,
-		defaultRadius: cfg.RadiusM,
-		watch:         anchorWatch{delay: defaultAnchorDelay, gpsTimeout: defaultAnchorGPSTimeout},
-		done:          make(chan struct{}),
-	}
-	if a.path == "" {
-		a.path = filepath.Join(resolveCacheRoot(""), "anchor", a.name.Name+".json")
-	}
-	if a.defaultRadius == 0 {
-		a.defaultRadius = defaultAnchorRadiusM
-	}
-	if cfg.DelayS > 0 {
-		a.watch.delay = time.Duration(cfg.DelayS * float64(time.Second))
-	}
-	if cfg.GPSTimeoutS > 0 {
-		a.watch.gpsTimeout = time.Duration(cfg.GPSTimeoutS * float64(time.Second))
-	}
-	if a.ms, err = movementsensor.FromDependencies(deps, cfg.MovementSensor); err != nil {
-		logger.Warnf("movement_sensor %q is not available: %v", cfg.MovementSensor, err)
-		a.ms = nil
-	}
-	saved, err := loadAnchor(a.path)
-	if err != nil {
-		return nil, errors.Wrapf(err, "could not load the saved anchor from %q", a.path)
+		logger: logger,
+		gps:    gps,
+		path:   path,
+		watch:  anchorWatch{delay: delay, gpsTimeout: gpsTimeout},
+		done:   make(chan struct{}),
 	}
 	if saved != nil {
 		a.watch.setAnchor(saved, time.Now())
 		logger.Infof("anchor alarm still set at %.5f, %.5f, radius %.0f m", saved.Lat, saved.Lng, saved.RadiusM)
 	}
-
-	pollCtx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(context.Background())
 	a.cancel = cancel
-	go a.poll(pollCtx)
-	currentAnchorAlarm.Store(a)
-	return a, nil
+	go a.poll(ctx)
+	return a
 }
 
 func (a *anchorAlarm) poll(ctx context.Context) {
@@ -306,12 +231,13 @@ func (a *anchorAlarm) poll(ctx context.Context) {
 // readGPS returns the current position, or false if there isn't a usable one.
 // 0,0 is what an unlocked GPS commonly reports, so it isn't a fix.
 func (a *anchorAlarm) readGPS(ctx context.Context) (float64, float64, bool) {
-	if a.ms == nil {
+	ms := a.gps()
+	if ms == nil {
 		return 0, 0, false
 	}
 	ctx, cancel := context.WithTimeout(ctx, anchorPositionTimeout)
 	defer cancel()
-	p, _, err := a.ms.Position(ctx, nil)
+	p, _, err := ms.Position(ctx, nil)
 	if err != nil || p == nil || !validLatLng(p.Lat(), p.Lng()) || (p.Lat() == 0 && p.Lng() == 0) {
 		return 0, 0, false
 	}
@@ -322,31 +248,35 @@ func validLatLng(lat, lng float64) bool {
 	return math.Abs(lat) <= 90 && math.Abs(lng) <= 180
 }
 
-func (a *anchorAlarm) Name() resource.Name { return a.name }
-
-func (a *anchorAlarm) Status(ctx context.Context) (map[string]interface{}, error) {
-	return a.Readings(ctx, nil)
-}
-
-func (a *anchorAlarm) Close(ctx context.Context) error {
-	currentAnchorAlarm.CompareAndSwap(a, nil)
+func (a *anchorAlarm) close() {
 	a.cancel()
 	<-a.done
-	return nil
 }
 
-func (a *anchorAlarm) Readings(ctx context.Context, extra map[string]interface{}) (map[string]interface{}, error) {
+func (a *anchorAlarm) readings() map[string]interface{} {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.watch.readings(time.Now()), nil
+	return a.watch.readings(time.Now())
 }
 
-// DoCommand is how the app sets the alarm. Every command returns the readings.
+// command handles the chartplotter's anchor DoCommands; false means cmd isn't
+// one. Each returns the readings.
 //
+//	{"anchor_status": true}
 //	{"set_anchor": {"latitude"?, "longitude"?, "radius_m"?}}  no position: where the boat is now
 //	{"set_radius": metres}                                    keeps the anchor where it is
 //	{"clear_anchor": true}
-func (a *anchorAlarm) DoCommand(ctx context.Context, cmd map[string]interface{}) (map[string]interface{}, error) {
+func (a *anchorAlarm) command(cmd map[string]interface{}) (map[string]interface{}, bool, error) {
+	for _, k := range []string{"anchor_status", "set_anchor", "set_radius", "clear_anchor"} {
+		if _, ok := cmd[k]; ok {
+			r, err := a.run(cmd)
+			return r, true, err
+		}
+	}
+	return nil, false, nil
+}
+
+func (a *anchorAlarm) run(cmd map[string]interface{}) (map[string]interface{}, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := time.Now()
@@ -371,7 +301,7 @@ func (a *anchorAlarm) DoCommand(ctx context.Context, cmd map[string]interface{})
 		p.RadiusM = r
 		next = &p
 	} else if _, ok := cmd["clear_anchor"]; !ok {
-		return nil, resource.ErrDoUnimplemented
+		return a.watch.readings(now), nil
 	}
 
 	if next != nil {
@@ -388,7 +318,7 @@ func (a *anchorAlarm) DoCommand(ctx context.Context, cmd map[string]interface{})
 
 // anchorFromArgs builds an anchor from set_anchor's payload. Caller holds a.mu.
 func (a *anchorAlarm) anchorFromArgs(args map[string]interface{}, now time.Time) (*anchorPoint, error) {
-	p := &anchorPoint{RadiusM: a.defaultRadius, SetAt: now}
+	p := &anchorPoint{RadiusM: defaultAnchorRadiusM, SetAt: now}
 	if raw, ok := args["radius_m"]; ok {
 		if p.RadiusM, ok = raw.(float64); !ok {
 			return nil, errors.New("radius_m must be a number")

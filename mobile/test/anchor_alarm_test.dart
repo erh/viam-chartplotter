@@ -59,15 +59,6 @@ void main() {
     }
   });
 
-  test('finds the sensor by the same names as the web app', () {
-    for (final n in ['anchor-alarm', 'main:Anchor_Alarm', 'anchoralarm']) {
-      expect(anchorAlarmName.hasMatch(n), isTrue, reason: n);
-    }
-    for (final n in ['anchor-light', 'anchor-alarm-2', 'alarm']) {
-      expect(anchorAlarmName.hasMatch(n), isFalse, reason: n);
-    }
-  });
-
   group('AnchorSheet', () {
     late BoatState state;
     late List<Map<String, dynamic>> sent;

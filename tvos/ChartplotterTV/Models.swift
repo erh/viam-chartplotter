@@ -74,7 +74,7 @@ struct RouteInfo: Decodable, Equatable {
     }
 }
 
-/// The module's anchor-alarm sensor. The TV only shows it; the anchor is set
+/// The chartplotter's anchor alarm. The TV only shows it; the anchor is set
 /// from the web or phone app.
 struct AnchorStatus: Decodable, Equatable {
     let armed: Bool
