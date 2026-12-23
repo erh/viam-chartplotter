@@ -8,6 +8,11 @@ import 'settings.dart';
 const String privacyPolicyUrl =
     'https://erh.github.io/viam-chartplotter/privacy.html';
 
+/// Viam's own instructions for deleting an account. App Store guideline
+/// 5.1.1(v) wants deletion reachable from an app that lets people sign up.
+const String deleteAccountUrl =
+    'https://docs.viam.com/organization/overview/#delete-your-account';
+
 /// Version, safety note, data credits and the privacy policy. App Store
 /// guideline 5.1.1(i) wants the policy reachable from inside the app, signed
 /// in or not, so both the login screen and the map menu link here.
@@ -47,6 +52,13 @@ class AboutScreen extends StatelessWidget {
                   'Your sign-in belongs to Viam. Manage it at app.viam.com.'),
               trailing: const Icon(Icons.open_in_new),
               onTap: () => _launch('https://app.viam.com'),
+            ),
+            ListTile(
+              title: const Text('Delete your Viam account'),
+              subtitle: const Text(
+                  'Viam deletes accounts on request. Opens the instructions.'),
+              trailing: const Icon(Icons.open_in_new),
+              onTap: () => _launch(deleteAccountUrl),
             ),
             const ListTile(
               title: Text('Data sources'),

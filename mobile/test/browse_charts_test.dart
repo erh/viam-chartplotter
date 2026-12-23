@@ -35,6 +35,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(AboutScreen), findsOneWidget);
     expect(find.text('Privacy policy'), findsOneWidget);
+    expect(find.text('Delete your Viam account'), findsOneWidget);
   });
 
   testWidgets('signed-out chart offers sign in, not reconnect or switch boat',
