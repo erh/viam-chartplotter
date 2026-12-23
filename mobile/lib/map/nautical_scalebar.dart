@@ -10,7 +10,19 @@ import 'package:latlong2/latlong.dart';
 
 /// "Nice" bar lengths, in nm.
 const List<double> _niceNm = [
-  0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 25, 50, 100, 250, 500,
+  0.05,
+  0.1,
+  0.25,
+  0.5,
+  1,
+  2,
+  5,
+  10,
+  25,
+  50,
+  100,
+  250,
+  500,
 ];
 
 /// The longest nice nm length that fits in [maxPx] at [metersPerPixel],
@@ -52,31 +64,34 @@ class NauticalScalebar extends StatelessWidget {
       alignment: Alignment.bottomLeft,
       child: Padding(
         padding: EdgeInsets.only(left: 12, bottom: 12 + liftPx),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              scalebarLabel(bar.nm),
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 11,
-                fontWeight: FontWeight.bold,
-                shadows: [Shadow(blurRadius: 2)],
-              ),
-            ),
-            Container(
-              width: bar.px,
-              height: 6,
-              decoration: const BoxDecoration(
-                border: Border(
-                  left: BorderSide(color: Colors.white, width: 2),
-                  bottom: BorderSide(color: Colors.white, width: 2),
-                  right: BorderSide(color: Colors.white, width: 2),
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(4, 0, 4, 3),
+          color: Colors.white70,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                scalebarLabel(bar.nm),
+                style: const TextStyle(
+                  color: Colors.black87,
+                  fontSize: 11,
+                  fontWeight: FontWeight.bold,
                 ),
               ),
-            ),
-          ],
+              Container(
+                width: bar.px,
+                height: 6,
+                decoration: const BoxDecoration(
+                  border: Border(
+                    left: BorderSide(color: Colors.black87, width: 2),
+                    bottom: BorderSide(color: Colors.black87, width: 2),
+                    right: BorderSide(color: Colors.black87, width: 2),
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

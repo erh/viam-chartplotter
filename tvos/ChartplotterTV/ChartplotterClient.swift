@@ -49,6 +49,10 @@ final class ChartplotterClient: ObservableObject {
 
     private var pollTask: Task<Void, Never>?
 
+    /// Set while the demo boat stands in for a server.
+    private var demo: DemoBoat?
+    var isDemo: Bool { demo != nil }
+
     private static let savedURLKey = "chartplotterBaseURL"
     private static let savedNameKey = "chartplotterServerName"
 
@@ -95,6 +99,7 @@ final class ChartplotterClient: ObservableObject {
 
     func connect(to url: URL, rememberName: String? = nil) {
         userIsChoosing = false
+        demo = nil
         // Normalize to a trailing slash so path appends behave.
         var s = url.absoluteString
         if !s.hasSuffix("/") { s += "/" }
@@ -106,6 +111,16 @@ final class ChartplotterClient: ObservableObject {
         } else {
             UserDefaults.standard.removeObject(forKey: Self.savedNameKey)
         }
+        startPolling()
+    }
+
+    /// Show the built-in demo boat, for anyone without a boat on this
+    /// network (App Review included). Never remembered: the next launch
+    /// goes back to looking for a real one.
+    func connectDemo() {
+        userIsChoosing = false
+        demo = DemoBoat()
+        baseURL = DemoBoat.url
         startPolling()
     }
 
@@ -124,6 +139,7 @@ final class ChartplotterClient: ObservableObject {
         pollTask?.cancel()
         pollTask = nil
         baseURL = nil
+        demo = nil
         info = nil
         state = nil
         route = nil
@@ -155,6 +171,10 @@ final class ChartplotterClient: ObservableObject {
 
     private func pollOnce(tick: Int) async {
         guard baseURL != nil else { return }
+        if let demo {
+            pollDemo(demo, tick: tick)
+            return
+        }
         if info == nil || tick % 60 == 0 {
             info = try? await get("api/info")
         }
@@ -188,6 +208,16 @@ final class ChartplotterClient: ObservableObject {
                 track = resp.points
             }
         }
+    }
+
+    /// Same cadence as the real poll, so averages and redraws behave alike.
+    private func pollDemo(_ demo: DemoBoat, tick: Int) {
+        let now = Date()
+        info = DemoBoat.info
+        state = demo.state(at: now)
+        if let sog = state?.sogKn { sogHistory.add(sog) }
+        if tick % 5 == 0 { route = demo.route(at: now) }
+        if tick % 30 == 0 { track = demo.track(at: now) }
     }
 
     private func get<T: Decodable>(_ path: String) async throws -> T {

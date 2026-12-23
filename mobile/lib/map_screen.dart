@@ -4,10 +4,12 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart'
     show defaultTargetPlatform, kIsWeb, TargetPlatform;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import 'about_screen.dart';
 import 'ais.dart';
 import 'anchor/anchor_alarm.dart';
 import 'anchor/anchor_chip.dart';
@@ -32,6 +34,7 @@ import 'chart/structures.dart';
 import 'chart/areas.dart';
 import 'chart/bbox_source.dart';
 import 'map/ais_sheet.dart';
+import 'map/map_attribution.dart';
 import 'map/map_controls.dart';
 import 'map/map_layers.dart';
 import 'map/search_sheet.dart';
@@ -63,6 +66,7 @@ class MapScreen extends StatefulWidget {
     required this.state,
     required this.connection,
     this.onSwitchBoat,
+    this.onSignIn,
   });
   final BoatState state;
   final ViamConnection connection;
@@ -70,6 +74,10 @@ class MapScreen extends StatefulWidget {
   /// Disconnect and return to the machine picker. Null on the API-key /
   /// chart-only path, where there is no boat list to go back to.
   final VoidCallback? onSwitchBoat;
+
+  /// Return to the login screen. Set only while browsing charts signed out,
+  /// where there is no connection to retry either.
+  final VoidCallback? onSignIn;
 
   @override
   State<MapScreen> createState() => _MapScreenState();
@@ -1409,7 +1417,12 @@ class _MapScreenState extends State<MapScreen> {
         WindOverlayController.weatherVisibleAtZoom(viewZoomNow);
     final weatherOn = _wind.on || _wind.wavesOn || _wind.isobarsOn;
     return LayoutBuilder(builder: (context, box) {
-      final tablet = box.maxWidth >= 840;
+      // Signed out there is no boat data to fill a side panel with.
+      final tablet = box.maxWidth >= 840 && widget.onSignIn == null;
+      final bottomLift = MediaQuery.paddingOf(context).bottom +
+          (weatherOn && weatherZoomOk
+              ? WindForecastBar.liftFor(box.maxWidth)
+              : 0);
       final chart = Stack(
         children: [
           FlutterMap(
@@ -1599,9 +1612,12 @@ class _MapScreenState extends State<MapScreen> {
                     ),
                   ),
                 ]),
+              MapAttribution(
+                  base: _base,
+                  liftPx: bottomLift),
               // Scale bar in nm (J7), lifted clear of the wind slider.
               NauticalScalebar(
-                  liftPx: (_wind.on || _wind.wavesOn) ? 64 : 0),
+                  liftPx: bottomLift),
             ],
           ),
           // Top-left: compact connection status.
@@ -1621,7 +1637,9 @@ class _MapScreenState extends State<MapScreen> {
                     children: [
                       StatusChip(
                         state: s,
-                        onReconnect: widget.connection.reconnectNow,
+                        onReconnect: widget.onSignIn != null
+                            ? null
+                            : widget.connection.reconnectNow,
                       ),
                       // Never a silent substitute (L5): when the marker is
                       // the phone's fix, say so where the status lives.
@@ -1912,6 +1930,11 @@ class _MapScreenState extends State<MapScreen> {
                         if (widget.onSwitchBoat != null)
                           const PopupMenuItem(
                               value: 'switch', child: Text('Switch boat…')),
+                        if (widget.onSignIn != null)
+                          const PopupMenuItem(
+                              value: 'signin', child: Text('Sign in…')),
+                        const PopupMenuItem(
+                            value: 'about', child: Text('About and privacy')),
                       ],
                       onSelected: (v) {
                         switch (v) {
@@ -1945,6 +1968,10 @@ class _MapScreenState extends State<MapScreen> {
                             );
                           case 'switch':
                             widget.onSwitchBoat!();
+                          case 'signin':
+                            widget.onSignIn!();
+                          case 'about':
+                            AboutScreen.open(context);
                         }
                       },
                     ),
@@ -1983,10 +2010,10 @@ class _MapScreenState extends State<MapScreen> {
             ),
           // Wave-height legend (F3), above the forecast bar.
           if (_wind.wavesOn && weatherZoomOk)
-            const Positioned(
+            Positioned(
               left: 12,
-              bottom: 64,
-              child: SafeArea(child: WaveLegend()),
+              bottom: WindForecastBar.liftFor(box.maxWidth),
+              child: const SafeArea(child: WaveLegend()),
             ),
           // Zoomed past the weather gate (F8): say why the field is gone
           // rather than silently vanishing.
@@ -2038,7 +2065,11 @@ class _MapScreenState extends State<MapScreen> {
             ),
         ],
       );
-      return Scaffold(
+      // The charts are light, satellite imagery and night mode are dark.
+      final darkMap = _nightMode || _base.id == 'satellite';
+      return AnnotatedRegion<SystemUiOverlayStyle>(
+        value: darkMap ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
+        child: Scaffold(
         key: _scaffoldKey,
         endDrawer: tablet
             ? null
@@ -2074,6 +2105,7 @@ class _MapScreenState extends State<MapScreen> {
                 icon: const Icon(Icons.my_location),
                 label: const Text('Follow'),
               ),
+        ),
       );
     });
   }

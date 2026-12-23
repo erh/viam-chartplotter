@@ -26,7 +26,7 @@ struct DiscoveryView: View {
 
     var body: some View {
         VStack(spacing: 32) {
-            Text("Chartplotter")
+            Text("Checkmate Chart Plotter")
                 .font(.largeTitle.bold())
             if connecting {
                 ProgressView("Connecting…")
@@ -62,6 +62,11 @@ struct DiscoveryView: View {
                     .disabled(manualHost.isEmpty)
             }
             .padding(.top, 24)
+            Button("Try the demo boat") { client.connectDemo() }
+                .disabled(connecting)
+            Text("Not a substitute for official charts. Privacy policy: erh.github.io/viam-chartplotter/privacy.html")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
         .padding(60)
         .onAppear {
@@ -181,6 +186,9 @@ struct ChartScreen: View {
         DisplayMode(rawValue: displayModeRaw) ?? .day
     }
 
+    /// The demo sits closer in, so the harbor fills the screen.
+    private var mapZoomOffset: Double { client.isDemo ? 0 : tvZoomOffset }
+
     var body: some View {
         ZStack(alignment: .topLeading) {
             if camerasBig {
@@ -189,7 +197,9 @@ struct ChartScreen: View {
             } else {
                 ChartMapView(
                     baseURL: baseURL, state: client.state, route: client.route,
-                    track: client.track, anchor: client.anchor, isPanning: $isPanning
+                    track: client.track, anchor: client.anchor, zoomOffset: mapZoomOffset,
+                    allowsZoom: !client.isDemo,
+                    isPanning: $isPanning
                 )
                 .ignoresSafeArea()
             }
@@ -208,9 +218,19 @@ struct ChartScreen: View {
                 }
             }
             // Basic data: one tight strip along the top.
-            dataBar
-                .padding(24)
-                .opacity(client.isOffline ? 0.5 : 1)
+            VStack(alignment: .leading, spacing: 8) {
+                dataBar
+                    .opacity(client.isOffline ? 0.5 : 1)
+                // OpenStreetMap requires its credit on the map itself. Kept
+                // off the bottom edge, where MapKit shows its own hint.
+                Text("NOAA, © OpenStreetMap contributors")
+                    .font(.system(size: 18))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(.black.opacity(0.65), in: Capsule())
+            }
+            .padding(24)
             // Route data: compact block on the right edge (chart mode
             // only — cameras-big gives the pixels to the cameras).
             if !camerasBig {
@@ -230,7 +250,8 @@ struct ChartScreen: View {
                         Spacer()
                         ChartMapView(
                             baseURL: baseURL, state: client.state, route: client.route,
-                            track: client.track, anchor: client.anchor, isPanning: .constant(false)
+                            track: client.track, anchor: client.anchor, zoomOffset: mapZoomOffset,
+                            allowsZoom: false, isPanning: .constant(false)
                         )
                         .frame(width: 560, height: 315)
                         .clipShape(RoundedRectangle(cornerRadius: 14))
@@ -297,6 +318,17 @@ struct ChartScreen: View {
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
                     .padding(.top, 140)
+                    .allowsHitTesting(false)
+            }
+            if client.isDemo {
+                Text("DEMO")
+                    .font(.caption.bold())
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background(.orange, in: Capsule())
+                    .foregroundStyle(.black)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 36)
                     .allowsHitTesting(false)
             }
             if client.isOffline {
@@ -588,7 +620,7 @@ struct ChartScreen: View {
 extension View {
     func panelStyle() -> some View {
         padding(16)
-            .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 14))
+            .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 14))
             .foregroundStyle(.white)
     }
 }

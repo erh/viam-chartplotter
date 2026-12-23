@@ -53,6 +53,25 @@ IOS_MIN="15.0" # App Store floor from Spring 2027 (ITMS-90068); bonsoir needs >=
 if [ -f ios/Podfile ]; then
   sed -i '' "s/^# platform :ios, '.*'$/platform :ios, '$IOS_MIN'/" ios/Podfile
   sed -i '' "s/^platform :ios, '[0-9.]*'$/platform :ios, '$IOS_MIN'/" ios/Podfile
+  # The platform line doesn't reach the pods: each keeps the minimum its
+  # author declared (some say 9.0), and Xcode 27 refuses to build below 15.
+  if ! grep -q 'raise pods to the app minimum' ios/Podfile; then
+    awk -v min="$IOS_MIN" '
+      { print }
+      /flutter_additional_ios_build_settings\(target\)/ && !done {
+        print "    # raise pods to the app minimum"
+        print "    target.build_configurations.each do |c|"
+        print "      have = c.build_settings[\"IPHONEOS_DEPLOYMENT_TARGET\"].to_f"
+        print "      c.build_settings[\"IPHONEOS_DEPLOYMENT_TARGET\"] = \"" min "\" if have < " min
+        print "    end"
+        done = 1
+      }
+      END { if (!done) exit 3 }
+    ' ios/Podfile > ios/Podfile.tmp || {
+      echo "ERROR: Podfile template changed: no post_install hook found" >&2; exit 1
+    }
+    mv ios/Podfile.tmp ios/Podfile
+  fi
 fi
 if [ -f ios/Runner.xcodeproj/project.pbxproj ]; then
   sed -i '' "s/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*;/IPHONEOS_DEPLOYMENT_TARGET = $IOS_MIN;/g" \
@@ -95,6 +114,32 @@ if ! "$PB" -c "Print :NSBonjourServices" "$PLIST" 2>/dev/null | grep -q "_rpc._t
   "$PB" -c "Add :NSBonjourServices: string _rpc._tcp" "$PLIST"
 fi
 echo "ensured local-network / mDNS keys in $PLIST"
+
+# --- App name and icon -------------------------------------------------------
+# flutter create names the app after the package ("Viam Chartplotter Mobile")
+# and ships the Flutter logo. App Store review rejects placeholder icons, so
+# swap in ours: one opaque 1024 px image, which Xcode scales to every size.
+# The full name, "Checkmate Chart Plotter", is used in the app and the store;
+# iOS truncates labels under the icon at about a dozen characters.
+set_str CFBundleDisplayName "Checkmate"
+ICONSET=ios/Runner/Assets.xcassets/AppIcon.appiconset
+[ -d "$ICONSET" ] || { echo "ERROR: no $ICONSET" >&2; exit 1; }
+rm -f "$ICONSET"/*.png
+cp ios_assets/AppIcon-1024.png "$ICONSET/AppIcon-1024.png"
+cat > "$ICONSET/Contents.json" <<'JSON'
+{
+  "images" : [
+    {
+      "filename" : "AppIcon-1024.png",
+      "idiom" : "universal",
+      "platform" : "ios",
+      "size" : "1024x1024"
+    }
+  ],
+  "info" : { "author" : "xcode", "version" : 1 }
+}
+JSON
+echo "installed app name and icon"
 
 # --- OAuth redirect scheme --------------------------------------------------
 if "$PB" -c "Print :CFBundleURLTypes" "$PLIST" 2>/dev/null | grep -q "$SCHEME"; then
