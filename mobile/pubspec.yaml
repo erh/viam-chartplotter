@@ -1,7 +1,7 @@
 name: viam_chartplotter_mobile
-description: "Phase 0 spike: native Flutter chartplotter on Viam's SDK."
+description: "Checkmate chartplotter for iPhone, iPad and Android."
 publish_to: "none"
-version: 0.0.1
+version: 1.0.0
 
 environment:
   sdk: ">=3.4.0 <4.0.0"

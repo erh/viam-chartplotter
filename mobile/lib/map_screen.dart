@@ -8,6 +8,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import 'about_screen.dart';
 import 'ais.dart';
 import 'anchor/anchor_alarm.dart';
 import 'anchor/anchor_chip.dart';
@@ -32,6 +33,7 @@ import 'chart/structures.dart';
 import 'chart/areas.dart';
 import 'chart/bbox_source.dart';
 import 'map/ais_sheet.dart';
+import 'map/map_attribution.dart';
 import 'map/map_controls.dart';
 import 'map/map_layers.dart';
 import 'map/search_sheet.dart';
@@ -63,6 +65,7 @@ class MapScreen extends StatefulWidget {
     required this.state,
     required this.connection,
     this.onSwitchBoat,
+    this.onSignIn,
   });
   final BoatState state;
   final ViamConnection connection;
@@ -70,6 +73,10 @@ class MapScreen extends StatefulWidget {
   /// Disconnect and return to the machine picker. Null on the API-key /
   /// chart-only path, where there is no boat list to go back to.
   final VoidCallback? onSwitchBoat;
+
+  /// Return to the login screen. Set only while browsing charts signed out,
+  /// where there is no connection to retry either.
+  final VoidCallback? onSignIn;
 
   @override
   State<MapScreen> createState() => _MapScreenState();
@@ -1599,6 +1606,9 @@ class _MapScreenState extends State<MapScreen> {
                     ),
                   ),
                 ]),
+              MapAttribution(
+                  base: _base,
+                  liftPx: (_wind.on || _wind.wavesOn) ? 64 : 0),
               // Scale bar in nm (J7), lifted clear of the wind slider.
               NauticalScalebar(
                   liftPx: (_wind.on || _wind.wavesOn) ? 64 : 0),
@@ -1621,7 +1631,9 @@ class _MapScreenState extends State<MapScreen> {
                     children: [
                       StatusChip(
                         state: s,
-                        onReconnect: widget.connection.reconnectNow,
+                        onReconnect: widget.onSignIn != null
+                            ? null
+                            : widget.connection.reconnectNow,
                       ),
                       // Never a silent substitute (L5): when the marker is
                       // the phone's fix, say so where the status lives.
@@ -1912,6 +1924,11 @@ class _MapScreenState extends State<MapScreen> {
                         if (widget.onSwitchBoat != null)
                           const PopupMenuItem(
                               value: 'switch', child: Text('Switch boat…')),
+                        if (widget.onSignIn != null)
+                          const PopupMenuItem(
+                              value: 'signin', child: Text('Sign in…')),
+                        const PopupMenuItem(
+                            value: 'about', child: Text('About and privacy')),
                       ],
                       onSelected: (v) {
                         switch (v) {
@@ -1945,6 +1962,10 @@ class _MapScreenState extends State<MapScreen> {
                             );
                           case 'switch':
                             widget.onSwitchBoat!();
+                          case 'signin':
+                            widget.onSignIn!();
+                          case 'about':
+                            AboutScreen.open(context);
                         }
                       },
                     ),

@@ -96,6 +96,32 @@ if ! "$PB" -c "Print :NSBonjourServices" "$PLIST" 2>/dev/null | grep -q "_rpc._t
 fi
 echo "ensured local-network / mDNS keys in $PLIST"
 
+# --- App name and icon -------------------------------------------------------
+# flutter create names the app after the package ("Viam Chartplotter Mobile")
+# and ships the Flutter logo. App Store review rejects placeholder icons, so
+# swap in ours: one opaque 1024 px image, which Xcode scales to every size.
+# The full name, "Checkmate Chart Plotter", is used in the app and the store;
+# iOS truncates labels under the icon at about a dozen characters.
+set_str CFBundleDisplayName "Checkmate"
+ICONSET=ios/Runner/Assets.xcassets/AppIcon.appiconset
+[ -d "$ICONSET" ] || { echo "ERROR: no $ICONSET" >&2; exit 1; }
+rm -f "$ICONSET"/*.png
+cp ios_assets/AppIcon-1024.png "$ICONSET/AppIcon-1024.png"
+cat > "$ICONSET/Contents.json" <<'JSON'
+{
+  "images" : [
+    {
+      "filename" : "AppIcon-1024.png",
+      "idiom" : "universal",
+      "platform" : "ios",
+      "size" : "1024x1024"
+    }
+  ],
+  "info" : { "author" : "xcode", "version" : 1 }
+}
+JSON
+echo "installed app name and icon"
+
 # --- OAuth redirect scheme --------------------------------------------------
 if "$PB" -c "Print :CFBundleURLTypes" "$PLIST" 2>/dev/null | grep -q "$SCHEME"; then
   echo "iOS URL scheme $SCHEME already present in $PLIST"

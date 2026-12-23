@@ -64,6 +64,10 @@ class _ChartplotterAppState extends State<ChartplotterApp>
   // API-key fallback), meaning we can show the map.
   bool _boatConnected = false;
 
+  // Signed out, but looking at the chart anyway ("View charts without signing
+  // in"). No boat: the map shows charts, weather and the phone's position.
+  bool _browsingCharts = false;
+
   // True right after "switch boat": the picker should show the list instead
   // of auto-reconnecting to the boat the user just left.
   bool _skipAutoConnect = false;
@@ -176,6 +180,25 @@ class _ChartplotterAppState extends State<ChartplotterApp>
     _tides.start();
     setState(() {
       _boatConnected = true;
+      _browsingCharts = false;
+      _skipAutoConnect = false;
+    });
+  }
+
+  /// Open the chart with no account and no boat.
+  void _onBrowseCharts() {
+    _state.setStatus('Charts only');
+    _phoneGps.start();
+    _tides.start();
+    setState(() => _browsingCharts = true);
+  }
+
+  /// Leave the signed-out chart for the login screen. Same teardown as
+  /// switching boats, so the next boat starts from fresh state.
+  void _onLeaveCharts() {
+    _onSwitchBoat();
+    setState(() {
+      _browsingCharts = false;
       _skipAutoConnect = false;
     });
   }
@@ -225,7 +248,15 @@ class _ChartplotterAppState extends State<ChartplotterApp>
       case AuthStatus.signedOut:
       case AuthStatus.signingIn:
       case AuthStatus.error:
-        return LoginScreen(session: _session);
+        if (_browsingCharts) {
+          return MapScreen(
+            state: _state,
+            connection: _conn,
+            onSignIn: _onLeaveCharts,
+          );
+        }
+        return LoginScreen(
+            session: _session, onBrowseCharts: _onBrowseCharts);
       case AuthStatus.signedIn:
         if (_boatConnected) {
           return MapScreen(
@@ -245,7 +276,7 @@ class _ChartplotterAppState extends State<ChartplotterApp>
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Viam Chartplotter',
+      title: 'Checkmate Chart Plotter',
       debugShowCheckedModeBanner: false,
       theme: ThemeData.dark(useMaterial3: true),
       // Clamp system text scaling (Dynamic Type / Android font size).

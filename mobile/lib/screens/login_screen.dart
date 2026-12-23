@@ -1,12 +1,16 @@
 import 'package:flutter/material.dart';
 
+import '../about_screen.dart';
 import '../auth/viam_session.dart';
 
 /// The sign-in landing screen. A single "Sign in with Viam" button kicks off
-/// the system-browser OAuth flow on [ViamSession].
+/// the system-browser OAuth flow on [ViamSession]. The chart itself needs no
+/// account, so [onBrowseCharts] opens it signed out (App Store guideline
+/// 5.1.1(v): don't gate what doesn't need a login).
 class LoginScreen extends StatelessWidget {
-  const LoginScreen({super.key, required this.session});
+  const LoginScreen({super.key, required this.session, this.onBrowseCharts});
   final ViamSession session;
+  final VoidCallback? onBrowseCharts;
 
   @override
   Widget build(BuildContext context) {
@@ -20,7 +24,7 @@ class LoginScreen extends StatelessWidget {
             children: [
               const Icon(Icons.sailing, size: 72),
               const SizedBox(height: 16),
-              Text('Viam Chartplotter',
+              Text('Checkmate Chart Plotter',
                   style: Theme.of(context).textTheme.headlineSmall),
               const SizedBox(height: 32),
               // A stored session that only failed to come up because Viam was
@@ -56,6 +60,14 @@ class LoginScreen extends StatelessWidget {
                       : const Icon(Icons.login),
                   label: Text(signingIn ? 'Signing in…' : 'Sign in with Viam'),
                 ),
+              if (onBrowseCharts != null) ...[
+                const SizedBox(height: 12),
+                TextButton.icon(
+                  onPressed: signingIn ? null : onBrowseCharts,
+                  icon: const Icon(Icons.map_outlined),
+                  label: const Text('View charts without signing in'),
+                ),
+              ],
               if (session.error != null) ...[
                 const SizedBox(height: 16),
                 // Selectable so the full error can be copied out of the app
@@ -76,6 +88,11 @@ class LoginScreen extends StatelessWidget {
                   style: const TextStyle(fontSize: 12, color: Colors.white54),
                 ),
               ],
+              const SizedBox(height: 24),
+              TextButton(
+                onPressed: () => AboutScreen.open(context),
+                child: const Text('About and privacy'),
+              ),
             ],
           ),
         ),

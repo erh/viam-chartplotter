@@ -317,7 +317,7 @@ MOBILE_SETUP_DEPS := mobile/pubspec.yaml mobile/.fvmrc \
 	mobile/tool/ci-android-appauth.sh mobile/tool/ios-appauth.sh \
 	mobile/tool/macos-entitlements.sh mobile/tool/ios-live-activity.sh \
 	mobile/tool/ios-live-activity.rb \
-	$(wildcard mobile/ios_widget/*)
+	$(wildcard mobile/ios_widget/*) $(wildcard mobile/ios_assets/*)
 
 # Incremental setup: a no-op when the stamp is up to date.
 mobile-setup: $(MOBILE_SETUP_STAMP)
