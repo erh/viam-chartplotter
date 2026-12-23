@@ -34,6 +34,7 @@ class HistoryService {
     required this.robotId,
     required Map<String, HistorySpec> specs,
     this.positionComponents = const [],
+    this.owners = const {},
   }) : _specs = specs;
 
   final DataClient dataClient;
@@ -41,6 +42,20 @@ class HistoryService {
   final String locationId;
   final String robotId;
   final Map<String, HistorySpec> _specs;
+
+  /// The machine each component (by leaf name) lives on. A component on a
+  /// remote is captured by the remote's machine, so its data is filed under
+  /// that machine's ids, not ours (web dataClientForComponent). Components
+  /// not listed use this machine's.
+  final Map<String, CloudMetadata> owners;
+
+  String _orgFor(String comp) => owners[comp]?.primaryOrgId ?? orgId;
+
+  Map<String, dynamic> _matchFor(String comp) => {
+        'location_id': owners[comp]?.locationId ?? locationId,
+        'robot_id': owners[comp]?.machineId ?? robotId,
+        'component_name': comp,
+      };
 
   /// Movement-sensor leaf names whose Position captures may hold the
   /// recorded track (C3/E3): the configured/chosen sensor first, then every
@@ -90,9 +105,7 @@ class HistoryService {
     final pipeline = <Map<String, dynamic>>[
       {
         r'$match': {
-          'location_id': locationId,
-          'robot_id': robotId,
-          'component_name': comp,
+          ..._matchFor(comp),
           'method_name': 'Position',
           'time_received': {r'$gte': t0.toUtc(), r'$lte': t1.toUtc()},
         }
@@ -123,9 +136,9 @@ class HistoryService {
     final hotEligible =
         t1.isAfter(DateTime.now().subtract(const Duration(days: 2)));
     var rows = hotEligible
-        ? await _run(pipeline, hot: true)
+        ? await _run(comp, pipeline, hot: true)
         : const <Map<String, dynamic>>[];
-    if (rows.isEmpty) rows = await _run(pipeline, hot: false);
+    if (rows.isEmpty) rows = await _run(comp, pipeline, hot: false);
 
     final out = <({DateTime t, LatLng p})>[];
     for (final r in rows) {
@@ -157,9 +170,7 @@ class HistoryService {
     final fieldPath = '\$data.readings.${spec.field}';
 
     final match = <String, dynamic>{
-      'location_id': locationId,
-      'robot_id': robotId,
-      'component_name': spec.component,
+      ..._matchFor(spec.component),
       'method_name': 'Readings',
       'time_received': {r'$gte': start},
     };
@@ -188,8 +199,10 @@ class HistoryService {
 
     // Recent windows live in the hot store; older ones only in cold. Try hot
     // first, fall back to cold when it comes back empty (mirrors the web app).
-    var rows = await _run(pipeline, hot: true);
-    if (rows.isEmpty) rows = await _run(pipeline, hot: false);
+    var rows = await _run(spec.component, pipeline, hot: true);
+    if (rows.isEmpty) {
+      rows = await _run(spec.component, pipeline, hot: false);
+    }
 
     final out = <({DateTime t, double v})>[];
     for (final r in rows) {
@@ -204,10 +217,10 @@ class HistoryService {
   }
 
   Future<List<Map<String, dynamic>>> _run(
-      List<Map<String, dynamic>> pipeline,
+      String comp, List<Map<String, dynamic>> pipeline,
       {required bool hot}) async {
     try {
-      return await dataClient.tabularDataByMql(orgId, pipeline,
+      return await dataClient.tabularDataByMql(_orgFor(comp), pipeline,
           useRecentData: hot);
     } catch (_) {
       return const [];
