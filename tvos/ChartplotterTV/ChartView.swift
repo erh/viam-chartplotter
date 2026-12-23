@@ -89,7 +89,6 @@ struct ChartMapView: UIViewRepresentable {
         map.cameraZoomRange = MKMapView.CameraZoomRange(
             minCenterCoordinateDistance: 500,
             maxCenterCoordinateDistance: 4_000_000)
-        map.addOverlay(ChartTileOverlay(baseURL: checkmateTileServer), level: .aboveLabels)
         return map
     }
 
@@ -146,6 +145,14 @@ struct ChartMapView: UIViewRepresentable {
                 co.lastZoom = zoom
                 co.programmaticMove(map)
                 map.setRegion(region(center: center, zoom: zoom, size: map.bounds.size), animated: false)
+                // Added here, not in makeUIView: when the chart was there
+                // before this first jump, some launches (4 in 19) loaded its
+                // tiles but never drew them until the user panned.
+                if !co.chartAdded {
+                    co.chartAdded = true
+                    map.insertOverlay(
+                        ChartTileOverlay(baseURL: checkmateTileServer), at: 0, level: .aboveLabels)
+                }
             } else if zoom != co.lastZoom {
                 if zoom == co.pendingZoom {
                     co.pendingZoomTicks += 1
@@ -315,6 +322,7 @@ struct ChartMapView: UIViewRepresentable {
         var anchorCircleKey = ""
         var heading: Double = 0
         var lastZoom: Double = -1
+        var chartAdded = false
         var smoothedSog: Double = -1
         var pendingZoom: Double = -1
         var pendingZoomTicks = 0
