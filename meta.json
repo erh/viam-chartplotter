@@ -30,6 +30,12 @@
       "markdown_link": "README.md#area"
     },
     {
+      "api": "rdk:component:sensor",
+      "model": "erh:viam-chartplotter:anchor-alarm",
+      "description": "The chartplotter's anchor alarm as a sensor, so a Viam trigger can alert on its `alarm` reading. Only needed for alerts; the alarm itself is built into the chartplotter.",
+      "markdown_link": "README.md#getting-notified"
+    },
+    {
       "api": "rdk:component:generic",
       "model": "erh:viam-chartplotter:datasync",
       "description": "Keeps the shared MongoDB 'noaa' collection current by periodically refreshing the NOAA ENC catalog and ingesting every published cell worldwide. Run on one machine; the chartplotter/tileserver read charts from Mongo.",

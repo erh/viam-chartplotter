@@ -360,4 +360,15 @@ func TestDisplayAPIAnchor(t *testing.T) {
 	if out["armed"] != true || out["alarm"] != false || out["radius_m"] != 40.0 {
 		t.Fatalf("bad anchor: %v", out)
 	}
+
+	// The alerting sensor mirrors it, and errors once the chartplotter is gone.
+	s := &anchorSensor{}
+	if r, err := s.Readings(context.Background(), nil); err != nil || r["armed"] != true {
+		t.Fatalf("sensor: %v %v", r, err)
+	}
+	api.anchor.close()
+	api.anchor = nil
+	if r, err := s.Readings(context.Background(), nil); err == nil {
+		t.Fatalf("sensor without a chartplotter: %v", r)
+	}
 }

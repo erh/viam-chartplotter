@@ -192,6 +192,7 @@ func startAnchorAlarm(
 	ctx, cancel := context.WithCancel(context.Background())
 	a.cancel = cancel
 	go a.poll(ctx)
+	currentAnchorAlarm.Store(a)
 	return a
 }
 
@@ -249,6 +250,7 @@ func validLatLng(lat, lng float64) bool {
 }
 
 func (a *anchorAlarm) close() {
+	currentAnchorAlarm.CompareAndSwap(a, nil)
 	a.cancel()
 	<-a.done
 }

@@ -165,8 +165,8 @@ func NewDisplayAPI(deps resource.Dependencies, cfg *ChartplotterConfig, logger l
 	return a
 }
 
-// Close stops the anchor alarm and the background track recorder, if running, and any machine
-// client dialed to resolve web-picked fallback resources.
+// Close stops the anchor alarm and the background track recorder, if running,
+// and any machine client dialed to resolve web-picked fallback resources.
 func (a *DisplayAPI) Close() {
 	if a.anchor != nil {
 		a.anchor.close()

@@ -10,6 +10,7 @@ several models — one serves the app, the others keep MongoDB populated.
 | [`nav`](#navigation) | navigation | persistent waypoint/route navigation service for the UI; optionally steers a base |
 | [`n2k-base`](#n2k-base) | base | steers the boat through an NMEA 2000 autopilot (set a heading, push a route) |
 | [`area`](#area) | generic | a region (GeoJSON or center+radius) + color the chartplotter draws as an overlay |
+| [`anchor-alarm`](#getting-notified) | sensor | the chartplotter's anchor alarm as readings, for cloud alerts |
 | [`datasync`](#datasync) | generic | keeps the `noaa` collection current (whole NOAA ENC catalog) |
 | [`weathersync`](#weathersync) | generic | decodes weather forecasts into the `weather` collection |
 
@@ -278,7 +279,7 @@ area one.
 ### anchor alarm
 
 The chartplotter watches the boat against a dropped anchor; there is nothing
-else to install. Set it from the web app (anchor button in the left toolbar) or
+else to install unless you want [cloud alerts](#getting-notified). Set it from the web app (anchor button in the left toolbar) or
 the mobile app (More menu): drop the anchor at the boat or at a point on the
 chart, change the radius, and turn it off. The Apple TV app shows it but can't
 change it. The watch runs on the boat, so it carries on with the app closed and
@@ -306,23 +307,26 @@ Each returns the status: `armed`, `alarm` and `reason` (`outside_radius` or
 Viam triggers fire on data that has synced to the cloud, so the machine needs:
 
 1. The data management service, with capture and sync on.
-2. Capture of the status, added to the chartplotter component:
+2. An `anchor-alarm` sensor, with its `Readings` captured. It has no attributes;
+   it only reports the chartplotter's status in a form triggers can use (they
+   reject captured `DoCommand` data):
 
 ```json
-"service_configs": [
-  {
-    "type": "data_manager",
-    "attributes": {
-      "capture_methods": [
-        {
-          "method": "DoCommand",
-          "capture_frequency_hz": 0.1,
-          "additional_params": { "docommand_input": { "anchor_status": true } }
-        }
-      ]
+{
+  "name": "anchor-alarm",
+  "api": "rdk:component:sensor",
+  "model": "erh:viam-chartplotter:anchor-alarm",
+  "service_configs": [
+    {
+      "type": "data_manager",
+      "attributes": {
+        "capture_methods": [
+          { "method": "Readings", "capture_frequency_hz": 0.1, "additional_params": {} }
+        ]
+      }
     }
-  }
-]
+  ]
+}
 ```
 
 3. Two triggers. The second matters: a boat that is offline can't report that it
@@ -335,9 +339,9 @@ Viam triggers fire on data that has synced to the cloud, so the machine needs:
     "event": {
       "type": "conditional_data_ingested",
       "conditional": {
-        "data_capture_method": "generic:chartplotter:DoCommand",
+        "data_capture_method": "sensor:anchor-alarm:Readings",
         "condition": {
-          "evals": [{ "operator": "eq", "value": { "docommand_output": { "alarm": true } } }]
+          "evals": [{ "operator": "eq", "value": { "readings.alarm": true } }]
         }
       }
     },
@@ -357,8 +361,7 @@ Viam triggers fire on data that has synced to the cloud, so the machine needs:
 ]
 ```
 
-`chartplotter` in `data_capture_method` is the component's name. Pushes go to the
-Viam mobile app. There is no built-in text message: to text people, add a
+Pushes go to the Viam mobile app. There is no built-in text message: to text people, add a
 `webhook` that calls a service that sends SMS, such as a Twilio function.
 
 ### display API (LAN thin clients)
