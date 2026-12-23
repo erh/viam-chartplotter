@@ -54,11 +54,11 @@ let tvZoomOffset: Double = 2
 /// Web app's speed-adjusted zoom (marineMap.svelte): zoom 16 stopped,
 /// backing out as speed rises — minus the TV offset, clamped to the
 /// chart's useful band.
-func autoZoomLevel(sogKn: Double?) -> Double {
+func autoZoomLevel(sogKn: Double?, offset: Double = tvZoomOffset) -> Double {
     let s = max(0, (sogKn ?? 0).rounded(.down))
-    var z = (16 - pow(s, 0.41)).rounded(.down) - tvZoomOffset
+    var z = (16 - pow(s, 0.41)).rounded(.down) - offset
     if z <= 0 { z = 1 }
-    return min(max(z, 8), 16 - tvZoomOffset)
+    return min(max(z, 8), 16 - offset)
 }
 
 struct ChartMapView: UIViewRepresentable {
@@ -67,6 +67,7 @@ struct ChartMapView: UIViewRepresentable {
     let route: RouteInfo?
     let track: [TrackPoint]
     let anchor: AnchorStatus?
+    var zoomOffset = tvZoomOffset
     /// Set true (by the map, via pan detection) when the user has taken
     /// the camera; while true auto-follow/zoom leave the map alone. The
     /// chart screen clears it from its "stop panning" button.
@@ -78,6 +79,10 @@ struct ChartMapView: UIViewRepresentable {
         let map = MKMapView()
         map.delegate = context.coordinator
         map.pointOfInterestFilter = .excludingAll
+        // A chart is flat and north-up; this also drops MapKit's tilt
+        // slider, which sat behind the route panel.
+        map.isPitchEnabled = false
+        map.isRotateEnabled = false
         // Never let the camera back out below the chart's z7/z8 band —
         // an overview render server-side is ~10s of wasted work for a
         // scale we don't show.
@@ -135,7 +140,7 @@ struct ChartMapView: UIViewRepresentable {
             }
             let sog = state.sogKn ?? 0
             co.smoothedSog = co.smoothedSog < 0 ? sog : co.smoothedSog * 0.9 + sog * 0.1
-            let zoom = autoZoomLevel(sogKn: co.smoothedSog)
+            let zoom = autoZoomLevel(sogKn: co.smoothedSog, offset: zoomOffset)
             if co.lastZoom < 0 {
                 // First fix (or just resumed from panning): jump there.
                 co.lastZoom = zoom

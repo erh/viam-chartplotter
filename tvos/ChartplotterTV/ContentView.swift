@@ -186,6 +186,9 @@ struct ChartScreen: View {
         DisplayMode(rawValue: displayModeRaw) ?? .day
     }
 
+    /// The demo sits closer in, so the harbor fills the screen.
+    private var mapZoomOffset: Double { client.isDemo ? 0 : tvZoomOffset }
+
     var body: some View {
         ZStack(alignment: .topLeading) {
             if camerasBig {
@@ -194,7 +197,8 @@ struct ChartScreen: View {
             } else {
                 ChartMapView(
                     baseURL: baseURL, state: client.state, route: client.route,
-                    track: client.track, anchor: client.anchor, isPanning: $isPanning
+                    track: client.track, anchor: client.anchor, zoomOffset: mapZoomOffset,
+                    isPanning: $isPanning
                 )
                 .ignoresSafeArea()
             }
@@ -212,18 +216,20 @@ struct ChartScreen: View {
                         .allowsHitTesting(false)
                 }
             }
-            // OpenStreetMap requires its credit on the map itself.
-            Text("NOAA, © OpenStreetMap contributors")
-                .font(.system(size: 16))
-                .foregroundStyle(.white)
-                .shadow(color: .black, radius: 2)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                .padding(8)
-                .allowsHitTesting(false)
             // Basic data: one tight strip along the top.
-            dataBar
-                .padding(24)
-                .opacity(client.isOffline ? 0.5 : 1)
+            VStack(alignment: .leading, spacing: 8) {
+                dataBar
+                    .opacity(client.isOffline ? 0.5 : 1)
+                // OpenStreetMap requires its credit on the map itself. Kept
+                // off the bottom edge, where MapKit shows its own hint.
+                Text("NOAA, © OpenStreetMap contributors")
+                    .font(.system(size: 18))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(.black.opacity(0.65), in: Capsule())
+            }
+            .padding(24)
             // Route data: compact block on the right edge (chart mode
             // only — cameras-big gives the pixels to the cameras).
             if !camerasBig {
@@ -243,7 +249,8 @@ struct ChartScreen: View {
                         Spacer()
                         ChartMapView(
                             baseURL: baseURL, state: client.state, route: client.route,
-                            track: client.track, anchor: client.anchor, isPanning: .constant(false)
+                            track: client.track, anchor: client.anchor, zoomOffset: mapZoomOffset,
+                            isPanning: .constant(false)
                         )
                         .frame(width: 560, height: 315)
                         .clipShape(RoundedRectangle(cornerRadius: 14))
@@ -612,7 +619,7 @@ struct ChartScreen: View {
 extension View {
     func panelStyle() -> some View {
         padding(16)
-            .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 14))
+            .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 14))
             .foregroundStyle(.white)
     }
 }
