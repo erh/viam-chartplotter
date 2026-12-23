@@ -13,6 +13,13 @@ let checkmateTileServer = URL(string: "https://nycmaps.checkmatemaps.com/")!
 final class ChartTileOverlay: MKTileOverlay {
     private let baseURL: URL
 
+    /// Called once, shortly after the first batch of tiles has loaded.
+    var onFirstLoad: (@MainActor () -> Void)?
+    private let lock = NSLock()
+    private var pending = 0
+    private var loadedAny = false
+    private var settled = false
+
     init(baseURL: URL) {
         self.baseURL = baseURL
         super.init(urlTemplate: nil)
@@ -26,6 +33,24 @@ final class ChartTileOverlay: MKTileOverlay {
         // Built as a string: appendingPathComponent would percent-encode
         // the query's "?" into the path.
         return URL(string: "noaa-enc/tile/\(path.z)/\(path.x)/\(path.y).png?style=\(style)", relativeTo: baseURL)!
+    }
+
+    override func loadTile(at path: MKTileOverlayPath, result: @escaping (Data?, Error?) -> Void) {
+        lock.withLock { pending += 1 }
+        super.loadTile(at: path) { [weak self] data, error in
+            result(data, error)
+            guard let self else { return }
+            let first = self.lock.withLock { () -> Bool in
+                self.pending -= 1
+                if data != nil { self.loadedAny = true }
+                guard self.pending == 0, self.loadedAny, !self.settled else { return false }
+                self.settled = true
+                return true
+            }
+            if first {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.onFirstLoad?() }
+            }
+        }
     }
 }
 
@@ -145,13 +170,20 @@ struct ChartMapView: UIViewRepresentable {
                 co.lastZoom = zoom
                 co.programmaticMove(map)
                 map.setRegion(region(center: center, zoom: zoom, size: map.bounds.size), animated: false)
-                // Added here, not in makeUIView: when the chart was there
-                // before this first jump, some launches (4 in 19) loaded its
-                // tiles but never drew them until the user panned.
+                // On some launches (about 1 in 5) MapKit loads the chart's
+                // tiles but doesn't draw them until the camera next moves.
+                // We don't know why, so move it slightly once they are in.
                 if !co.chartAdded {
                     co.chartAdded = true
-                    map.insertOverlay(
-                        ChartTileOverlay(baseURL: checkmateTileServer), at: 0, level: .aboveLabels)
+                    let chart = ChartTileOverlay(baseURL: checkmateTileServer)
+                    chart.onFirstLoad = { [weak map, weak co] in
+                        guard let map, let co, !co.wasPanning else { return }
+                        var c = map.centerCoordinate
+                        c.latitude += map.region.span.latitudeDelta * 0.01
+                        co.programmaticMove(map)
+                        map.setCenter(c, animated: true)
+                    }
+                    map.insertOverlay(chart, at: 0, level: .aboveLabels)
                 }
             } else if zoom != co.lastZoom {
                 if zoom == co.pendingZoom {
