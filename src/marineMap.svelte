@@ -10,6 +10,7 @@
   import { getCountryFromMmsi, flagEmoji } from "./lib/mmsi";
   import type { AnchorStatus } from "./lib/anchorAlarm";
   import { metresToNm } from "./lib/autoRoute";
+  import { cursorDistance } from "./lib/cursorDistance";
   import { HOSTED_CHART_SERVER } from "./lib/chartServer";
   import { tileFullyInUSWaters } from "./lib/encCoverage";
   import { SpeedAverager, etaMinutes } from "./lib/speedAverage";
@@ -1332,7 +1333,7 @@
   let cursorInfo = $state<{
     lat: number;
     lng: number;
-    nm: number | null;
+    meters: number | null;
     brg: number | null;
     windKt: number | null;
     windFromDeg: number | null;
@@ -5168,15 +5169,14 @@
       if (evt.coordinate) {
         const cursorLngLat = evt.coordinate as [number, number];
         const cursorLatLng: [number, number] = [cursorLngLat[1], cursorLngLat[0]];
-        let nm: number | null = null;
+        let meters: number | null = null;
         let brg: number | null = null;
         if (myBoat && myBoat.location && !(myBoat.location[0] === 0 && myBoat.location[1] === 0)) {
           const boatLatLng: [number, number] = [myBoat.location[0], myBoat.location[1]];
-          const meters = getDistance(
+          meters = getDistance(
             [myBoat.location[1], myBoat.location[0]], // [lng, lat]
             cursorLngLat
           );
-          nm = meters / 1852;
           brg = bearingDeg(boatLatLng, cursorLatLng);
         }
         // Wind/wave sampling lives in WeatherOverlays (which owns the
@@ -5194,7 +5194,7 @@
         cursorInfo = {
           lat: cursorLatLng[0],
           lng: cursorLatLng[1],
-          nm,
+          meters,
           brg,
           windKt,
           windFromDeg,
@@ -6052,9 +6052,10 @@
             <span class="data-panel-label">Cursor</span>
             <span class="data-panel-value">{formatCoord(cursorInfo.lat, true)}</span>
             <span class="data-panel-value">{formatCoord(cursorInfo.lng, false)}</span>
-            {#if cursorInfo.nm !== null && cursorInfo.brg !== null}
+            {#if cursorInfo.meters !== null && cursorInfo.brg !== null}
+              {@const dist = cursorDistance(cursorInfo.meters)}
               <span class="data-panel-value">
-                <span class="data-panel-bold">{cursorInfo.nm.toFixed(2)}</span><sup>nm</sup>
+                <span class="data-panel-bold">{dist.value}</span><sup>{dist.unit}</sup>
                 @ {cursorInfo.brg.toFixed(0).padStart(3, "0")}°
               </span>
             {/if}
