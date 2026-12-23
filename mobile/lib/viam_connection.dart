@@ -419,6 +419,17 @@ class ViamConnection {
     try {
       final meta = await robot.getCloudMetadata();
       String leaf(String? n) => (n ?? '').split(':').last;
+      final owners = <String, CloudMetadata>{};
+      try {
+        final status = await robot.getMachineStatus().timeout(_sensorTimeout);
+        for (final r in status.resources) {
+          if (r.cloudMetadata.machineId.isNotEmpty) {
+            owners.putIfAbsent(leaf(r.name.name), () => r.cloudMetadata);
+          }
+        }
+      } catch (_) {
+        // Unknown owners → assume everything is captured by this machine.
+      }
       final specs = <String, HistorySpec>{};
       if (_depthSensorName != null) {
         specs['depth'] = HistorySpec(
@@ -448,6 +459,7 @@ class ViamConnection {
         locationId: meta.locationId,
         robotId: meta.machineId,
         specs: specs,
+        owners: owners,
         // Recorded Position captures back save-from-track (E3) and the
         // connect-time track seed (C3): the chosen sensor first, then every
         // other movement sensor as an alternate (web parity — how a renamed
