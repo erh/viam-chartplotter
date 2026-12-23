@@ -404,10 +404,10 @@ class _MachinePickerScreenState extends State<MachinePickerScreen> {
   Future<RobotClient> _connectRobot(String robotId, {String? cachedFqdn}) async {
     // Dialing needs app.viam.com (to resolve the address and verify or mint
     // the machine key), so the session has to be current first.
-    await widget.session.validAccessToken();
+    final token = await widget.session.validAccessToken();
     final viam = widget.session.viam;
     if (viam == null) throw StateError('signed out');
-    final connector = MachineConnector(viam: viam);
+    final connector = MachineConnector(viam: viam, accessToken: token);
     final client =
         await connector.connect(robotId, _orgId, cachedFqdn: cachedFqdn);
     _lastFqdn = connector.fqdn;
