@@ -198,6 +198,7 @@ struct ChartScreen: View {
                 ChartMapView(
                     baseURL: baseURL, state: client.state, route: client.route,
                     track: client.track, anchor: client.anchor, zoomOffset: mapZoomOffset,
+                    allowsZoom: !client.isDemo,
                     isPanning: $isPanning
                 )
                 .ignoresSafeArea()
@@ -250,7 +251,7 @@ struct ChartScreen: View {
                         ChartMapView(
                             baseURL: baseURL, state: client.state, route: client.route,
                             track: client.track, anchor: client.anchor, zoomOffset: mapZoomOffset,
-                            isPanning: .constant(false)
+                            allowsZoom: false, isPanning: .constant(false)
                         )
                         .frame(width: 560, height: 315)
                         .clipShape(RoundedRectangle(cornerRadius: 14))

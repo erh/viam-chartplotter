@@ -68,6 +68,7 @@ struct ChartMapView: UIViewRepresentable {
     let track: [TrackPoint]
     let anchor: AnchorStatus?
     var zoomOffset = tvZoomOffset
+    var allowsZoom = true
     /// Set true (by the map, via pan detection) when the user has taken
     /// the camera; while true auto-follow/zoom leave the map alone. The
     /// chart screen clears it from its "stop panning" button.
@@ -79,10 +80,9 @@ struct ChartMapView: UIViewRepresentable {
         let map = MKMapView()
         map.delegate = context.coordinator
         map.pointOfInterestFilter = .excludingAll
-        // A chart is flat and north-up; this also drops MapKit's tilt
-        // slider, which sat behind the route panel.
-        map.isPitchEnabled = false
-        map.isRotateEnabled = false
+        // Off removes MapKit's zoom slider, which sits behind the route
+        // panel, along with zooming by hand.
+        map.isZoomEnabled = allowsZoom
         // Never let the camera back out below the chart's z7/z8 band —
         // an overview render server-side is ~10s of wasted work for a
         // scale we don't show.
