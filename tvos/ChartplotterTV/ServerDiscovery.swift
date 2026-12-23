@@ -61,7 +61,7 @@ final class ServerDiscovery: ObservableObject {
             // stateUpdateHandler can fire more than once; resume exactly
             // once. Lock-guarded so the capture is Swift 6-sendable.
             let finished = OSAllocatedUnfairLock(initialState: false)
-            func finishOnce() -> Bool {
+            @Sendable func finishOnce() -> Bool {
                 finished.withLock { done in
                     if done { return false }
                     done = true

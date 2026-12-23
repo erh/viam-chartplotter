@@ -53,6 +53,25 @@ IOS_MIN="15.0" # App Store floor from Spring 2027 (ITMS-90068); bonsoir needs >=
 if [ -f ios/Podfile ]; then
   sed -i '' "s/^# platform :ios, '.*'$/platform :ios, '$IOS_MIN'/" ios/Podfile
   sed -i '' "s/^platform :ios, '[0-9.]*'$/platform :ios, '$IOS_MIN'/" ios/Podfile
+  # The platform line doesn't reach the pods: each keeps the minimum its
+  # author declared (some say 9.0), and Xcode 27 refuses to build below 15.
+  if ! grep -q 'raise pods to the app minimum' ios/Podfile; then
+    awk -v min="$IOS_MIN" '
+      { print }
+      /flutter_additional_ios_build_settings\(target\)/ && !done {
+        print "    # raise pods to the app minimum"
+        print "    target.build_configurations.each do |c|"
+        print "      have = c.build_settings[\"IPHONEOS_DEPLOYMENT_TARGET\"].to_f"
+        print "      c.build_settings[\"IPHONEOS_DEPLOYMENT_TARGET\"] = \"" min "\" if have < " min
+        print "    end"
+        done = 1
+      }
+      END { if (!done) exit 3 }
+    ' ios/Podfile > ios/Podfile.tmp || {
+      echo "ERROR: Podfile template changed: no post_install hook found" >&2; exit 1
+    }
+    mv ios/Podfile.tmp ios/Podfile
+  fi
 fi
 if [ -f ios/Runner.xcodeproj/project.pbxproj ]; then
   sed -i '' "s/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*;/IPHONEOS_DEPLOYMENT_TARGET = $IOS_MIN;/g" \
