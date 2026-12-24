@@ -1,4 +1,3 @@
-import { getDistance } from "ol/sphere.js";
 import type { BoatInfo } from "./BoatInfo";
 
 /** Targets that will pass within this distance are a collision risk. */
@@ -49,8 +48,9 @@ export function computeCpa(
 
 type Vessel = Pick<BoatInfo, "location" | "speed" | "heading" | "cog">;
 
-/** True when both vessels are moving and, holding course and speed, they are
- *  within COLLISION_RISK_NM of each other now or at any later time. */
+/** True when both vessels are moving, still closing, and will pass within
+ *  COLLISION_RISK_NM of each other if they hold course and speed. A target that
+ *  is already past its closest point is not a risk, however near it still is. */
 export function isCollisionRisk(own: Vessel, target: Vessel): boolean {
   if (!(own.speed > MOVING_MIN_KN) || !(target.speed > MOVING_MIN_KN)) return false;
   // AIS sends COG 360 and SOG 102.3 for "not available".
@@ -58,8 +58,6 @@ export function isCollisionRisk(own: Vessel, target: Vessel): boolean {
 
   const [ownLat, ownLng] = own.location;
   const [tgtLat, tgtLng] = target.location;
-  if (getDistance([ownLng, ownLat], [tgtLng, tgtLat]) <= COLLISION_RISK_NM * 1852) return true;
-
   const r = computeCpa(
     ownLat,
     ownLng,
@@ -70,5 +68,5 @@ export function isCollisionRisk(own: Vessel, target: Vessel): boolean {
     target.cog,
     target.speed
   );
-  return r != null && r.tcpaMin >= 0 && r.cpaNm <= COLLISION_RISK_NM;
+  return r != null && r.tcpaMin > 0 && r.cpaNm <= COLLISION_RISK_NM;
 }
