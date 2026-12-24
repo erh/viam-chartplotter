@@ -72,6 +72,26 @@ if [ -f ios/Podfile ]; then
     }
     mv ios/Podfile.tmp ios/Podfile
   fi
+  # App Store review rejects a private API call in flutter_webrtc; see the
+  # script. It has to run from the Podfile: the plugin's source isn't in place
+  # until pod install.
+  if ! grep -q 'ios-strip-private-api' ios/Podfile; then
+    awk '
+      { print }
+      /^post_install do \|installer\|/ && !done {
+        print "  require File.expand_path(\"../tool/ios-strip-private-api.rb\", __dir__)"
+        print "  StripPrivateApi.run(__dir__)"
+        done = 1
+      }
+      END { if (!done) exit 3 }
+    ' ios/Podfile > ios/Podfile.tmp || {
+      echo "ERROR: Podfile template changed: no post_install hook found" >&2; exit 1
+    }
+    mv ios/Podfile.tmp ios/Podfile
+  fi
+else
+  echo "ERROR: no ios/Podfile; run flutter pub get first" >&2
+  exit 1
 fi
 if [ -f ios/Runner.xcodeproj/project.pbxproj ]; then
   sed -i '' "s/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*;/IPHONEOS_DEPLOYMENT_TARGET = $IOS_MIN;/g" \
