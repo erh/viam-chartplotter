@@ -59,9 +59,14 @@ describe("isCollisionRisk", () => {
     expect(isCollisionRisk(own, vessel(3, 0, 180, 0.5))).toBe(false);
   });
 
-  it("flags moving targets already within 1 nm, even in company or opening", () => {
-    expect(isCollisionRisk(own, vessel(0, 0.5, 0, 10))).toBe(true);
-    expect(isCollisionRisk(own, vessel(-0.5, 0, 180, 10))).toBe(true);
+  it("within 1 nm, flags only targets that are still closing", () => {
+    expect(isCollisionRisk(own, vessel(0.5, 0, 180, 10))).toBe(true);
+    // Passed astern and opening.
+    expect(isCollisionRisk(own, vessel(-0.5, 0, 180, 10))).toBe(false);
+    // Own boat heading NE, target close astern heading NW.
+    expect(isCollisionRisk(vessel(0, 0, 60, 10), vessel(-0.3, -0.2, 315, 8))).toBe(false);
+    // Running in company, neither closing nor opening.
+    expect(isCollisionRisk(own, vessel(0, 0.5, 0, 10))).toBe(false);
   });
 
   it("ignores targets with no usable course or speed", () => {
