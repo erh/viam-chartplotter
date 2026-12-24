@@ -10,6 +10,7 @@
   import { getCountryFromMmsi, flagEmoji } from "./lib/mmsi";
   import type { AnchorStatus } from "./lib/anchorAlarm";
   import { metresToNm } from "./lib/autoRoute";
+  import { computeCpa, isCollisionRisk } from "./lib/cpa";
   import { cursorDistance } from "./lib/cursorDistance";
   import { HOSTED_CHART_SERVER } from "./lib/chartServer";
   import { tileFullyInUSWaters } from "./lib/encCoverage";
@@ -989,10 +990,14 @@
 
   // Create derived values for reactivity tracking
   let boatsKey = $derived(
-    JSON.stringify(boats?.map((b) => [b.location, b.speed, b.heading, b.positionHistory?.length]))
+    JSON.stringify(
+      boats?.map((b) => [b.location, b.speed, b.heading, b.cog, b.positionHistory?.length])
+    )
   );
   let myBoatKey = $derived(
-    myBoat ? JSON.stringify([myBoat.heading, myBoat.location, myBoat.speed, myBoat.route]) : null
+    myBoat
+      ? JSON.stringify([myBoat.heading, myBoat.cog, myBoat.location, myBoat.speed, myBoat.route])
+      : null
   );
   // Whole-payload key: aircraft readings are small and every field is shown
   // in the hover detail, so any change to any field is a redraw.
@@ -1498,6 +1503,8 @@
     }
     syncNavWaypointFeatures();
 
+    updateCollisionRisks();
+
     if (boats == null) {
       mapGlobal.aisFeatures.clear();
     } else {
@@ -1531,6 +1538,7 @@
             v.set("speed", boat.speed);
             v.set("heading", boat.heading);
             v.set("cog", boat.cog);
+            v.set("collisionRisk", collisionRiskMmsis.has(mmsi));
             v.set("name", boat.name);
             v.set("visible", isVisible);
             v.set("length", boat.length);
@@ -1547,6 +1555,7 @@
             speed: boat.speed,
             heading: boat.heading,
             cog: boat.cog,
+            collisionRisk: collisionRiskMmsis.has(mmsi),
             length: boat.length,
             beam: boat.beam,
             visible: isVisible,
@@ -1660,6 +1669,24 @@
         }
       }
     }
+  }
+
+  // MMSIs of targets on course to come within COLLISION_RISK_NM of own boat.
+  // Read by the AIS marker and track styles, which draw them red.
+  let collisionRiskMmsis = new Set<string>();
+
+  function updateCollisionRisks() {
+    const next = new Set<string>();
+    if (myBoat && isValidCoordinate(myBoat.location[0], myBoat.location[1])) {
+      for (const boat of boats ?? []) {
+        if (boat.mmsi && isCollisionRisk(myBoat, boat)) next.add(boat.mmsi);
+      }
+    }
+    const changed =
+      next.size !== collisionRiskMmsis.size || [...next].some((m) => !collisionRiskMmsis.has(m));
+    collisionRiskMmsis = next;
+    // Track features don't carry the flag, so restyle them when it flips.
+    if (changed) mapGlobal.aisTrackLayer?.changed();
   }
 
   // Prune old track features to prevent memory leaks
@@ -2728,9 +2755,10 @@
 
   // Cache SVG data URLs keyed by length-scale bucket — Icon construction is
   // cheap but URL-encoding the SVG every render isn't free.
+  const COLLISION_RISK_COLOR = "#ff0000";
   const aisTriangleSrcCache: Record<string, string> = {};
-  function aisTriangleSrc(lengthScale: number): string {
-    const key = lengthScale.toFixed(2);
+  function aisTriangleSrc(lengthScale: number, collisionRisk: boolean): string {
+    const key = lengthScale.toFixed(2) + (collisionRisk ? "-risk" : "");
     if (aisTriangleSrcCache[key]) return aisTriangleSrcCache[key];
     const baseW = 12;
     const baseH = 24; // always 2x the base width
@@ -2759,7 +2787,8 @@
       `<feDropShadow dx="0" dy="0" stdDeviation="1.2" flood-color="#000" flood-opacity="0.5"/>` +
       `</filter>` +
       `<g transform="translate(${pad},${pad})">` +
-      `<path d="${d}" filter="url(#s)" fill="rgba(96,165,250,0.5)" stroke="#ffffff" ` +
+      `<path d="${d}" filter="url(#s)" ` +
+      `fill="${collisionRisk ? COLLISION_RISK_COLOR : "rgba(96,165,250,0.5)"}" stroke="#ffffff" ` +
       `stroke-width="${sw}" stroke-linejoin="round"/></g></svg>`;
     const src = "data:image/svg+xml;utf8," + encodeURIComponent(svg);
     aisTriangleSrcCache[key] = src;
@@ -2774,6 +2803,7 @@
     const heading = feature.get("heading") as number | null | undefined;
     const speed = feature.get("speed") as number | null | undefined;
     const length = feature.get("length") as number | null | undefined;
+    const collisionRisk = feature.get("collisionRisk") === true;
     // Heading of exactly 0 from AIS usually means "unknown" rather than
     // genuinely pointing north — fall back to COG when available.
     const direction = heading != null && heading !== 0 ? heading : (cog ?? 0);
@@ -2789,7 +2819,7 @@
     const styles: Style[] = [
       new Style({
         image: new Icon({
-          src: aisTriangleSrc(cappedScale),
+          src: aisTriangleSrc(cappedScale, collisionRisk),
           rotation: rotation,
           rotateWithView: true,
         }),
@@ -2798,7 +2828,8 @@
 
     if (cog != null && Number.isFinite(cog) && speed != null && speed > 1) {
       const projOption = mapGlobal.layerOptions.find((l) => l.name === "ais-projection");
-      if (projOption?.on) {
+      // A collision risk always shows its projection, whatever the toggle says.
+      if (projOption?.on || collisionRisk) {
         const geom = feature.getGeometry();
         if (geom && geom.getType() === "Point") {
           const start = (geom as Point).getCoordinates();
@@ -2809,7 +2840,7 @@
             new Style({
               geometry: new LineString([start, tip]),
               stroke: new Stroke({
-                color: "#1e6fff",
+                color: collisionRisk ? COLLISION_RISK_COLOR : "#1e6fff",
                 width: 2,
                 lineDash: [4, 4],
               }),
@@ -2914,7 +2945,9 @@
       const depth = feature.get("depth");
 
       let color;
-      if (depthColorTrack && depth !== undefined && depth !== null) {
+      if (collisionRiskMmsis.has(boatId)) {
+        color = `rgba(255, 0, 0, ${opacity})`;
+      } else if (depthColorTrack && depth !== undefined && depth !== null) {
         color = depthToColor(depth, opacity);
       } else {
         color = `rgba(0, 0, 255, ${opacity})`;
@@ -5337,44 +5370,6 @@
   function formatCoord(val: number, isLat: boolean): string {
     const dir = isLat ? (val >= 0 ? "N" : "S") : val >= 0 ? "E" : "W";
     return Math.abs(val).toFixed(4) + "° " + dir;
-  }
-
-  // Closest Point of Approach. Flat-earth approx (good to ~1% within typical
-  // AIS range) — projects positions to local north/east meters around own
-  // boat, then solves for the time t that minimises |(P_tgt + V_tgt*t) -
-  // (P_own + V_own*t)|. Returns null if relative velocity is ~0 (parallel
-  // tracks, no closing) or if any input is missing/invalid.
-  function computeCpa(
-    ownLat: number,
-    ownLng: number,
-    ownCogDeg: number | null | undefined,
-    ownSpdKn: number,
-    tgtLat: number,
-    tgtLng: number,
-    tgtCogDeg: number | null | undefined,
-    tgtSpdKn: number
-  ): { cpaNm: number; tcpaMin: number } | null {
-    if (ownCogDeg == null || tgtCogDeg == null) return null;
-    if (!Number.isFinite(ownSpdKn) || !Number.isFinite(tgtSpdKn)) return null;
-    const lat0 = (ownLat * Math.PI) / 180;
-    const mPerDegLat = 111132.92 - 559.82 * Math.cos(2 * lat0);
-    const mPerDegLng = 111412.84 * Math.cos(lat0);
-    const dN = (tgtLat - ownLat) * mPerDegLat;
-    const dE = (tgtLng - ownLng) * mPerDegLng;
-    const knToMs = 0.514444;
-    const ownVN = ownSpdKn * knToMs * Math.cos((ownCogDeg * Math.PI) / 180);
-    const ownVE = ownSpdKn * knToMs * Math.sin((ownCogDeg * Math.PI) / 180);
-    const tgtVN = tgtSpdKn * knToMs * Math.cos((tgtCogDeg * Math.PI) / 180);
-    const tgtVE = tgtSpdKn * knToMs * Math.sin((tgtCogDeg * Math.PI) / 180);
-    const dvN = tgtVN - ownVN;
-    const dvE = tgtVE - ownVE;
-    const dvSq = dvN * dvN + dvE * dvE;
-    if (dvSq < 1e-6) return null; // no relative motion
-    const tcpaSec = -(dN * dvN + dE * dvE) / dvSq;
-    const futN = dN + dvN * tcpaSec;
-    const futE = dE + dvE * tcpaSec;
-    const cpaM = Math.sqrt(futN * futN + futE * futE);
-    return { cpaNm: cpaM / 1852, tcpaMin: tcpaSec / 60 };
   }
 
   // Compass format: 14 -> "014°", null -> "—". Normalises into [0, 360).
