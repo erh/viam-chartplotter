@@ -299,6 +299,10 @@ func (w *cookiePathRootWriter) Write(b []byte) (int, error) {
 	return w.ResponseWriter.Write(b)
 }
 
+// mongoServerSelectionTimeout is how long a query looks for a live server. The
+// driver's default of 30 s is spent by every query while the database is down.
+const mongoServerSelectionTimeout = 5 * time.Second
+
 // StartChartplotterServer wires the static frontend, the NOAA WMS caching proxy, and
 // the ENC catalog/store handlers, and starts an HTTP server on the given port.
 // draftFt is the boat's draft in feet — drives the depth-shading bands at
@@ -404,12 +408,18 @@ func StartChartplotterServer(
 	if mongoURI != "" {
 		mctx, mcancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer mcancel()
-		mclient, err := mongo.Connect(mctx, mongoopts.Client().ApplyURI(mongoURI))
+		mclient, err := mongo.Connect(mctx, mongoopts.Client().ApplyURI(mongoURI).
+			SetServerSelectionTimeout(mongoServerSelectionTimeout))
 		if err != nil {
 			logger.Warnf("osm underlay disabled: mongo connect: %v", err)
-		} else if err := mclient.Ping(mctx, nil); err != nil {
+		} else if err := mclient.Ping(mctx, nil); err != nil && tileServerBaseURL != "" {
 			logger.Warnf("osm underlay disabled: mongo ping: %v", err)
 		} else {
+			if err != nil {
+				// Nothing to fall back to, so attach it anyway: the driver
+				// reconnects by itself, and until then requests say it is down.
+				logger.Warnf("mongo is not answering, charts will fail until it does: %v", err)
+			}
 			// mongoColl is no longer a single collection — features are
 			// partitioned across per-minZoom-bucket collections (see
 			// osmtiler.OpenOSMCollections). The configured "collection
