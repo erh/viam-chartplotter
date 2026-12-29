@@ -147,19 +147,19 @@ func (h *ENCHandlers) Register(mux *http.ServeMux) {
 		return track(h.orUpstream(h.renderer.HasOSM, fn))
 	}
 	mux.HandleFunc("/noaa-enc/tile/", charts(h.handleTile))
-	mux.HandleFunc("/noaa-enc/debug", charts(h.handleDebug))
-	mux.HandleFunc("/noaa-enc/debug-tile/", charts(h.handleDebugTile))
-	mux.HandleFunc("/noaa-enc/debug-mongo/", charts(h.handleDebugMongo))
+	mux.HandleFunc("/noaa-enc/debug", charts(h.needsDB(h.handleDebug)))
+	mux.HandleFunc("/noaa-enc/debug-tile/", charts(h.needsDB(h.handleDebugTile)))
+	mux.HandleFunc("/noaa-enc/debug-mongo/", charts(h.needsDB(h.handleDebugMongo)))
 	// /compare is served by the WMS cache, not the feature store, so it works
 	// locally with no Mongo at all — never proxy it.
 	mux.HandleFunc("/noaa-enc/compare/test", track(h.handleCompareTest))
 	mux.HandleFunc("/noaa-enc/compare/", track(h.handleCompare))
-	mux.HandleFunc("/noaa-enc/navaids", charts(h.handleNavaids))
-	mux.HandleFunc("/noaa-enc/structures", charts(h.handleStructures))
+	mux.HandleFunc("/noaa-enc/navaids", charts(h.needsDB(h.handleNavaids)))
+	mux.HandleFunc("/noaa-enc/structures", charts(h.needsDB(h.handleStructures)))
 	mux.HandleFunc("/noaa-enc/osm-tile/", osm(h.handleOSMTile))
-	mux.HandleFunc("/noaa-enc/autoroute", charts(h.handleAutoRoute))
-	mux.HandleFunc("/noaa-enc/search", charts(h.handleSearch))
-	mux.HandleFunc("/noaa-enc/optimize", charts(h.handleOptimize))
+	mux.HandleFunc("/noaa-enc/autoroute", charts(h.needsDB(h.handleAutoRoute)))
+	mux.HandleFunc("/noaa-enc/search", charts(h.needsDB(h.handleSearch)))
+	mux.HandleFunc("/noaa-enc/optimize", charts(h.needsDB(h.handleOptimize)))
 }
 
 // handleOSMTile serves a 256×256 PNG containing only the OSM vector
@@ -205,6 +205,9 @@ func (h *ENCHandlers) handleOSMTile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if h.chartDBDown(w) {
+		return
+	}
 	pngBytes, rendered, err := h.renderer.RenderOSMTile(z, x, y)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -496,6 +499,9 @@ func (h *ENCHandlers) handleTile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if h.chartDBDown(w) {
+		return
+	}
 	pngBytes, _, mt, err := h.renderer.RenderMergedTile(z, x, y, RenderOptions{
 		SafeDepthM:      safeDepthM,
 		Style:           style,

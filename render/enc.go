@@ -40,6 +40,8 @@ type ENCRenderer struct {
 	// renderer reads from. Nil renders no ENC content (transparent). The
 	// renderer is fully Mongo-backed — it never touches the disk ENC store.
 	noaaColl *mongo.Collection
+	// dbHealth tracks whether noaaColl's server is reachable (see dbhealth.go).
+	dbHealth dbHealth
 	// noaaLowColl is the curated overview-band collection (noaa.CollLowZoom):
 	// the coarse features with valid-simplified geometry. When attached, the
 	// overview tile query (z <= noaa.LowZoomMaxZoom) reads it instead of
