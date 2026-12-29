@@ -131,6 +131,11 @@ In the web app this is the **Auto route…** form in the Routes panel: pick a
 start and destination, plan, review the cautions, then load it into nav or
 save it as a route.
 
+**Import GPX…** in the same panel adds routes from a GPX file. It lists the
+routes, tracks and loose waypoints it finds and draws them on the map; pick
+which to keep, and they're saved like any other route. Tracks are thinned to at
+most 500 waypoints.
+
 ### precomputed navigability tiles
 
 Routing reads "how deep is it here, can I go there" over a wide area. Answering
