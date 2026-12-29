@@ -3777,7 +3777,9 @@
               x = tc[1],
               y = tc[2];
             const viewZ = mapGlobal.view?.getZoom() ?? z;
-            if (viewZ >= 7 && chartBaseActive() && tileFullyInUSWaters(z, x, y)) {
+            // With the chart server down there's no chart to hide OSM, so load it.
+            const chartCovers = chartBaseActive() && noaaCacheProbeResult !== false;
+            if (viewZ >= 7 && chartCovers && tileFullyInUSWaters(z, x, y)) {
               return undefined;
             }
             return `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
@@ -3843,11 +3845,11 @@
       }),
     });
 
-    // Local ENC renderer — fast, lives at /noaa-enc/tile/{z}/{x}/{y}.png served
-    // by the Go module on :8888 (and proxied through Vite on :5173). Only
-    // registered when we're being served from one of those ports; elsewhere
-    // the path doesn't exist.
-    if (noaaCacheReachable()) {
+    // ENC charts from the tile server api() points at: this module, a split tile
+    // server, or the hosted one. Registered even when that server didn't answer
+    // the startup probe, so a brief outage can't drop Checkmate from the layer
+    // list until a page reload; probeNoaaCache reloads the tiles once it's back.
+    {
       const sharedParams = new URLSearchParams();
       sharedParams.set("v", tileGenVersion);
       if (safeDepthParam) sharedParams.set("sd", safeDepthParam);
@@ -4434,13 +4436,43 @@
     return port === "5173" || port === "8888";
   }
 
-  async function probeNoaaCache() {
+  let noaaCacheRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  let destroyed = false;
+
+  async function probeNoaaCache(retryMs = 5_000) {
+    let ok = false;
     try {
       const resp = await fetch(api("/noaa-wms/stats"), { method: "GET" });
-      noaaCacheProbeResult = resp.ok;
+      ok = resp.ok;
     } catch {
-      noaaCacheProbeResult = false;
+      // Unreachable: retried below.
     }
+    if (destroyed) return;
+    const recovered = ok && noaaCacheProbeResult === false;
+    noaaCacheProbeResult = ok;
+    if (!ok) {
+      noaaCacheRetryTimer = setTimeout(
+        () => void probeNoaaCache(Math.min(retryMs * 2, 60_000)),
+        retryMs
+      );
+    } else if (recovered) {
+      reloadChartLayers();
+    }
+  }
+
+  // OpenLayers never re-requests a tile that failed, so drop what the chart
+  // layers loaded while their server was down. For raster layers that means the
+  // renderer, which owns the tile cache: source.refresh() doesn't clear it (ol
+  // 10.11 compares against a renderedSourceKey_ it never sets).
+  function reloadChartLayers() {
+    for (const l of mapGlobal.layerOptions) {
+      if (l.name === "checkmate" || l.name === "noaa-ecdis") {
+        l.layer?.clearRenderer();
+        l.layer?.changed();
+      }
+    }
+    mapGlobal.navaidLayer?.getSource()?.refresh();
+    mapGlobal.structureLayer?.getSource()?.refresh();
   }
 
   // Last bbox we emitted to onAirstreamBboxChange so trivial pans don't
@@ -5812,6 +5844,8 @@
         clearConfirmTimer = undefined;
       }
 
+      destroyed = true;
+      if (noaaCacheRetryTimer) clearTimeout(noaaCacheRetryTimer);
       // Remove OpenLayers map event listeners to prevent memory leaks
       if (mapGlobal.map) {
         if (mapClickHandler) {
