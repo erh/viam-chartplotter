@@ -5,9 +5,9 @@
   // capture the recorded track between two times as a new route. The nav API is
   // read lazily through a getter (the robot client is assigned asynchronously
   // and isn't a reactive prop), so the panel always sees the current value.
-  import { onDestroy } from "svelte";
+  import { onDestroy, tick } from "svelte";
   import type { PositionPoint } from "./BoatInfo";
-  import { downloadGpx } from "./gpx";
+  import { downloadGpx, parseGpx, type GpxImport } from "./gpx";
   import { simplifyTrack, pathLengthMeters, type LatLng } from "./simplify";
   import {
     planAutoRoute,
@@ -133,6 +133,13 @@
   let windowPoints = $state<PositionPoint[] | null>(null);
   let fetching = $state(false);
   let fetchError = $state<string | null>(null);
+
+  // GPX import: what the picked file(s) contain, reviewed before anything is
+  // saved. An empty list means no import is open.
+  type ImportDraft = GpxImport & { selected: boolean; color: string };
+  let importDrafts = $state<ImportDraft[]>([]);
+  let importInput = $state<HTMLInputElement | null>(null);
+  const importReady = $derived(importDrafts.filter((d) => d.selected && d.name.trim()));
 
   function routesAvailable(): boolean {
     return !!getRoutesApi();
@@ -594,6 +601,83 @@
       currentWaypoints.map((w) => ({ lat: w.lat, lng: w.lng }))
     );
   }
+
+  const importKindLabel = { route: "route", track: "track", waypoints: "loose waypoints" };
+
+  async function openImport(files: FileList | null) {
+    if (!files || files.length === 0) return;
+    error = null;
+    const drafts: ImportDraft[] = [];
+    const problems: string[] = [];
+    for (const file of Array.from(files)) {
+      try {
+        const items = parseGpx(await file.text(), file.name);
+        for (const item of items) {
+          // Loose waypoints are usually marks, not a course, so they're only
+          // pre-selected when the file has nothing better.
+          const selected = item.kind !== "waypoints" || items.length === 1;
+          const color = nextColor([...routes, ...drafts] as Route[]);
+          drafts.push({ ...item, selected, color });
+        }
+      } catch (e) {
+        problems.push(`${file.name}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    importDrafts = drafts;
+    if (problems.length) error = problems.join(" ");
+  }
+
+  // Draw the selected imports on the map while they're under review.
+  $effect(() => {
+    if (importDrafts.length > 0 && onPreviewRoutes) {
+      onPreviewRoutes(
+        importDrafts
+          .filter((d) => d.selected)
+          .map((d) => ({ waypoints: d.waypoints, color: d.color }))
+      );
+      return () => applyMapPreview();
+    }
+  });
+
+  async function commitImport() {
+    const drafts = importReady;
+    const knownIds = new Set(routes.map((r) => r.id));
+    const saved = new Set<ImportDraft>();
+    let failure: string | null = null;
+    await withStore(async (api) => {
+      for (const d of drafts) {
+        try {
+          await createRoute(api, {
+            name: d.name.trim(),
+            source: d.kind === "track" ? "track" : "manual",
+            color: d.color,
+            waypoints: d.waypoints.map(({ lat, lng }) => ({ lat, lng })),
+          });
+          saved.add(d);
+        } catch (e) {
+          failure = `Couldn't save "${d.name.trim()}": ${e instanceof Error ? e.message : String(e)}`;
+          return;
+        }
+      }
+    });
+    if (failure) {
+      // Keep what didn't save so it can be retried without duplicating the rest.
+      error = failure;
+      importDrafts = importDrafts.filter((d) => !saved.has(d));
+      return;
+    }
+    if (saved.size < drafts.length) return;
+    importDrafts = [];
+    // The preview effect's teardown redraws from the state before this change,
+    // so let it run before drawing the new route.
+    await tick();
+    // Leave a single import open and drawn, ready to load.
+    const added = routes.filter((r) => !knownIds.has(r.id));
+    if (drafts.length === 1 && added.length === 1) {
+      expandedId = added[0].id;
+      applyMapPreview();
+    }
+  }
 </script>
 
 <div class="flex flex-col gap-2 p-2 text-sm text-white">
@@ -1023,6 +1107,71 @@
     >
       Download current as GPX
     </button>
+
+    <!-- Import routes/tracks from a GPX file, after a look at what's in it. -->
+    <input
+      type="file"
+      accept=".gpx,application/gpx+xml"
+      multiple
+      class="hidden"
+      aria-label="GPX file"
+      bind:this={importInput}
+      onchange={async (e) => {
+        const input = e.currentTarget;
+        await openImport(input.files);
+        input.value = ""; // so picking the same file again still fires
+      }}
+    />
+    {#if importDrafts.length > 0}
+      <div class="flex flex-col gap-1 border border-dark rounded px-2 py-1">
+        <div class="text-xs opacity-70">Import from GPX</div>
+        {#each importDrafts as d}
+          <div class="flex items-center gap-1.5 text-xs">
+            <input type="checkbox" aria-label="Import {d.name}" bind:checked={d.selected} />
+            <input
+              type="color"
+              title="Route color"
+              class="w-6 h-5 bg-transparent border border-dark rounded cursor-pointer p-0 shrink-0"
+              bind:value={d.color}
+            />
+            <input
+              class="bg-dark px-1 rounded text-white flex-1 min-w-0"
+              placeholder="Route name"
+              bind:value={d.name}
+            />
+          </div>
+          <div class="text-[11px] opacity-60 pl-5">
+            {importKindLabel[d.kind]} · {d.sourceCount === d.waypoints.length
+              ? `${d.waypoints.length} pts`
+              : `${d.sourceCount} points → ${d.waypoints.length} waypoints`} · {(
+              pathLengthMeters(d.waypoints) / NM
+            ).toFixed(1)} nm
+          </div>
+        {/each}
+        <div class="flex gap-2 text-xs">
+          <button
+            class="px-2 py-0.5 border border-dark rounded hover:bg-dark disabled:opacity-40"
+            onclick={commitImport}
+            disabled={busy || importReady.length === 0}
+            >{importReady.length > 1 ? `Save ${importReady.length} routes` : "Save"}</button
+          >
+          <button
+            class="px-2 py-0.5 border border-dark rounded hover:bg-dark"
+            onclick={() => (importDrafts = [])}
+            disabled={busy}>Cancel</button
+          >
+        </div>
+      </div>
+    {:else}
+      <button
+        class="px-2 py-0.5 border border-dark rounded hover:bg-dark disabled:opacity-40 text-xs"
+        onclick={() => importInput?.click()}
+        disabled={busy}
+        title="Add routes or tracks from a GPX file to the saved routes"
+      >
+        Import GPX…
+      </button>
+    {/if}
 
     <!-- Capture recorded track as a route. -->
     {#if trackFormOpen}

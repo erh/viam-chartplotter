@@ -1,8 +1,10 @@
-// GPX 1.1 export of a waypoint list, shaped for chartplotter import (Garmin
+// GPX export and import of routes.
+//
+// Export is GPX 1.1 of a waypoint list, shaped for chartplotter import (Garmin
 // units read routes from Garmin/GPX/*.gpx on a memory card). The route is
 // emitted as one <rte> whose <rtept>s carry sequential names so they're easy
 // to identify after import.
-import type { LatLng } from "./simplify";
+import { simplifyTrack, type LatLng } from "./simplify";
 
 function escapeXml(s: string): string {
   return s
@@ -61,4 +63,85 @@ export function downloadGpx(name: string, waypoints: LatLng[]): void {
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
+}
+
+// ---- Import ---------------------------------------------------------------
+
+// Track imports are thinned to waypoints with the same helper as the "save
+// track as route" form; finer than its 200 m default because an imported track
+// is usually wanted for the shape of a channel or harbor entrance.
+const TRACK_GRANULARITY_M = 50;
+const TRACK_MAX_POINTS = 500;
+
+export type GpxKind = "route" | "track" | "waypoints";
+
+export interface GpxImport {
+  kind: GpxKind;
+  name: string;
+  waypoints: LatLng[];
+  /** Usable points in the file, before a track is thinned. */
+  sourceCount: number;
+}
+
+// GPX 1.0, 1.1 and un-namespaced files all turn up in practice, so elements are
+// matched on local name only.
+function descendants(el: Document | Element, name: string): Element[] {
+  return Array.from(el.getElementsByTagNameNS("*", name));
+}
+
+function childText(el: Element, name: string): string {
+  const child = Array.from(el.children).find((c) => c.localName === name);
+  return child?.textContent?.replace(/\s+/g, " ").trim() ?? "";
+}
+
+function points(els: Element[]): LatLng[] {
+  const out: LatLng[] = [];
+  for (const el of els) {
+    const lat = parseFloat(el.getAttribute("lat") ?? "");
+    const lng = parseFloat(el.getAttribute("lon") ?? "");
+    if (Math.abs(lat) <= 90 && Math.abs(lng) <= 180) out.push({ lat, lng });
+  }
+  return out;
+}
+
+/**
+ * Everything in a GPX file that can become a saved route: each <rte> as-is,
+ * each <trk> (segments joined) thinned to waypoints, and the loose <wpt>s in
+ * file order. Entries with fewer than 2 usable points are skipped. Throws when
+ * the text isn't GPX or holds nothing importable.
+ */
+export function parseGpx(text: string, filename = ""): GpxImport[] {
+  const doc = new DOMParser().parseFromString(text.replace(/^\uFEFF/, "").trim(), "text/xml");
+  if (descendants(doc, "parsererror").length > 0 || doc.documentElement?.localName !== "gpx") {
+    throw new Error("Not a valid GPX file.");
+  }
+
+  const fallbackName = filename.replace(/\.[^.]*$/, "").trim() || "Imported route";
+  const found: GpxImport[] = [];
+  const add = (kind: GpxKind, name: string, pts: LatLng[]) => {
+    if (pts.length < 2) return;
+    const waypoints =
+      kind === "track"
+        ? simplifyTrack(pts, {
+            granularityMeters: TRACK_GRANULARITY_M,
+            toleranceMeters: TRACK_GRANULARITY_M / 5,
+            maxPoints: TRACK_MAX_POINTS,
+          }).waypoints
+        : pts;
+    if (waypoints.length < 2) return;
+    found.push({ kind, name: name || fallbackName, waypoints, sourceCount: pts.length });
+  };
+
+  for (const rte of descendants(doc, "rte")) {
+    add("route", childText(rte, "name"), points(descendants(rte, "rtept")));
+  }
+  for (const trk of descendants(doc, "trk")) {
+    add("track", childText(trk, "name"), points(descendants(trk, "trkpt")));
+  }
+  add("waypoints", "", points(descendants(doc, "wpt")));
+
+  if (found.length === 0) {
+    throw new Error("No route, track or waypoints with at least 2 points in this file.");
+  }
+  return found;
 }
