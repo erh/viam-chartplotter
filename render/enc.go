@@ -366,6 +366,8 @@ func (r *ENCRenderer) queryTileFeatures(minLon, minLat, maxLon, maxLat float64, 
 			out = append(out, mf)
 		}
 	}
+	minScale, _ := cellScaleRangeFor(z, (minLat+maxLat)/2)
+	out = r.dropLocalUnderNOAA(ctx, out, minLon, minLat, maxLon, maxLat, minScale)
 
 	// Notable offshore landmarks below their native zoom, from the canonical
 	// (name-deduped) sets so each name labels exactly once instead of 2-4× from
@@ -441,7 +443,7 @@ func (r *ENCRenderer) queryFeaturesAll(minLon, minLat, maxLon, maxLat float64) (
 			out = append(out, mf)
 		}
 	}
-	return out, nil
+	return r.dropLocalUnderNOAA(ctx, out, minLon, minLat, maxLon, maxLat, 0), nil
 }
 
 // DebugCellReport is the per-cell payload returned by DebugBBox.
@@ -1464,7 +1466,8 @@ func (r *ENCRenderer) RenderTile(z, x, y int, opts RenderOptions) ([]byte, tileT
 }
 
 // sortFeaturesForPaint orders features coarsest-cell first so finer-cell
-// polygons paint last and win. Ties (equal scale) break on the doc _id so the
+// polygons paint last and win. Ties (equal scale) go to NOAA over a chart loaded
+// from a directory, then break on the doc _id so the
 // paint order is fully deterministic — independent of the order MongoDB returns
 // documents in (which varies with the chosen index, e.g. band_geo vs
 // geo_minZoom_class). Without the tiebreak, the same tile could differ by a
@@ -1473,6 +1476,10 @@ func sortFeaturesForPaint(features []*mongoFeature) {
 	sort.Slice(features, func(i, j int) bool {
 		if features[i].scale != features[j].scale {
 			return features[i].scale > features[j].scale
+		}
+		// At equal detail NOAA paints last, over charts loaded from a directory.
+		if li, lj := noaa.IsLocalCell(features[i].cell), noaa.IsLocalCell(features[j].cell); li != lj {
+			return li
 		}
 		return features[i].id < features[j].id
 	})

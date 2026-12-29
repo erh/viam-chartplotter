@@ -744,6 +744,7 @@ are skipped, so re-runs are cheap. Run on one machine in a fleet.
 | `min_scale` / `max_scale` | int | `0` (no bound) | restrict ingest by chart compilation scale |
 | `parallel` | int | `4` | concurrent cell downloads |
 | `interval_hours` | int | `24` | sync interval |
+| `chart_dirs` | list of strings | none | absolute paths of directories to search for more charts; see below |
 
 ```json
 {
@@ -754,6 +755,36 @@ are skipped, so re-runs are cheap. Run on one machine in a fleet.
   "attributes": { "mongo_uri": "mongodb://localhost:27017", "interval_hours": 24 }
 }
 ```
+
+### Your own charts (`chart_dirs`)
+
+After every NOAA pass, each directory in `chart_dirs` is searched, including its
+subdirectories, for S-57 charts: `.000` files plus the numbered updates (`.001`,
+…) beside them. They are loaded into the same `noaa` collection.
+
+```json
+"attributes": {
+  "mongo_uri": "mongodb://localhost:27017",
+  "chart_dirs": ["/home/me/maps", "/mnt/usb/enc"]
+}
+```
+
+- **NOAA wins.** A chart that NOAA publishes itself is never replaced by a local
+  copy, and NOAA wins over a local chart of the same scale.
+- **Otherwise the more detailed chart wins**, by compilation scale. A local
+  1:50,000 chart is drawn over a NOAA 1:1,200,000 overview, for example. The
+  auto-router ranks depths the same way, so it will route on local charts.
+- If two directories hold the same chart, the directory listed first is used.
+- Unchanged files are skipped. Deleting a file does not remove its chart from the
+  database, so an unplugged disk can't blank the map.
+- `min_scale` and `max_scale` don't apply to these files.
+- Other formats (`.dbv`, `.kap`, `.mbtiles`, encrypted S-63, …) can't be read.
+  `{"command": "status"}` lists the ones it recognises, and any errors, under
+  `chartDirs`.
+
+Everything in the database is visible to anyone who can reach the chart server,
+so check that a chart's license allows that before adding it. The standalone
+`datasync` command takes the same list as repeated `--chart-dir` flags.
 
 > OSM data is **not** synced here — load it with `make ingest-osm-*` (it changes
 > slowly and is a large one-off batch).

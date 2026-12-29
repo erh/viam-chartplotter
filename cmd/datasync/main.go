@@ -55,6 +55,11 @@ func run() error {
 	placesBBox := flag.String("places-bbox", "", "restrict --build-places to minLon,minLat,maxLon,maxLat")
 	overtureFile := flag.String("overture", "", "load an Overture places NDJSON export (see `make ingest-overture`) into the gazetteer, then exit")
 	interval := flag.Duration("interval", 24*time.Hour, "sync interval; 0 = run once and exit")
+	var chartDirs []string
+	flag.Func("chart-dir", "directory to search for more S-57 charts to load after each NOAA pass; repeat for several", func(v string) error {
+		chartDirs = append(chartDirs, v)
+		return nil
+	})
 	flag.Parse()
 
 	if *mongoURI == "" {
@@ -133,10 +138,21 @@ func run() error {
 		stats, err := noaa.IngestAll(ctx, coll, store, *minScale, *maxScale, *parallel, logf)
 		if err != nil {
 			logger.Warnf("sync: %v", err)
+		} else {
+			logger.Infof("sync done: %d cells, %d features, %d skipped, %d write-errors",
+				stats.Cells, stats.Docs, stats.CellsSkipped, stats.WriteErrors)
+		}
+		if len(chartDirs) == 0 || ctx.Err() != nil {
 			return
 		}
-		logger.Infof("sync done: %d cells, %d features, %d skipped, %d write-errors",
-			stats.Cells, stats.Docs, stats.CellsSkipped, stats.WriteErrors)
+		low := noaa.OpenLowZoomCollectionIfBuilt(ctx, client.Database(*dbName))
+		ds, err := noaa.IngestDirs(ctx, coll, low, chartDirs, logf)
+		if err != nil {
+			logger.Warnf("chart dirs: %v", err)
+			return
+		}
+		logger.Infof("chart dirs done: %d cells, %d features, %d unchanged, %d left to NOAA, %d unsupported files, %d errors",
+			ds.Cells, ds.Docs, ds.Unchanged, ds.NOAAWins, len(ds.Unsupported), len(ds.Errors))
 	}
 
 	once()
