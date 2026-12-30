@@ -3,7 +3,10 @@
   import { isNightAt } from "./lib/sun";
   // import '@viamrobotics/prime-core/prime.css';
   import { onMount, onDestroy } from "svelte";
-  import { Icon as PrimeIcon } from "@viamrobotics/prime-core";
+  // The two status icons, drawn inline below. Importing prime-core's Icon
+  // component goes through its barrel file, which drags the ag-grid table's
+  // stylesheets (200 kB of CSS) and every other component into the bundle.
+  import { mdiBroadcast, mdiBroadcastOff } from "@mdi/js";
 
   import { Logger } from "tslog";
   import type { BoatInfo, PositionPoint } from "./lib/BoatInfo";
@@ -88,6 +91,9 @@
   let cloudLoopTimeout: number | undefined;
   let versionLoopTimeout: number | undefined;
   let cameraBlobUrls: Record<string, string> = {};
+  // Camera name -> start time (ms) of its outstanding getImages request.
+  const cameraInFlight: Record<string, number> = {};
+  const CAMERA_REQUEST_STALE_MS = 15 * 1000;
 
   // Server instance ID seen on first successful /version fetch. When the
   // module restarts (e.g. after an upgrade) the ID changes and we reload
@@ -191,16 +197,6 @@
     partConfig: {},
     // Component name -> Viam config folder name (see updateComponentFolders).
     componentFolders: {} as Record<string, string>,
-    aisBoats: [] as BoatInfo[],
-    // Module-side AIS position history, keyed by MMSI. Populated by
-    // polling the "all_history" DoCommand of every configured AIS
-    // source — the viamboat AIS sensor and any web senders, which
-    // store history the same way — replacing the per-tick in-browser
-    // accumulation that was making the UI sluggish with many vessels.
-    // Each tick that rebuilds aisBoats attaches the matching entry as
-    // BoatInfo.positionHistory, so MarineMap's existing historical
-    // track renderer picks it up unchanged.
-    aisHistoryByMmsi: {} as Record<string, PositionPoint[]>,
     // Bindable from MarineMap — true when both the "ais" and
     // "ais-track" layer toggles are on. We skip the all_history poll
     // when this is false; per-vessel history is still fetched on
@@ -265,6 +261,23 @@
     const id = setInterval(autoNightTick, 60 * 1000);
     return () => clearInterval(id);
   });
+
+  // The AIS boat list and each boat's position history are kept out of
+  // globalData on purpose. globalData is deeply reactive: everything read
+  // from it comes back wrapped, and every field read inside an effect gets
+  // its own tracking signal. A fleet's history is hundreds of boats times
+  // thousands of points (10 MB on a busy day), and drawing tracks walks all
+  // of it — through the wrappers that is millions of signals. Both are only
+  // ever replaced whole, so `aisBoats` is
+  // $state.raw (reassignment still updates the map) and the history cache is
+  // a plain object.
+  let aisBoats = $state.raw<BoatInfo[]>([]);
+  // Per-MMSI position history from the viamboat ais module's `all_history`
+  // DoCommand. Each tick that rebuilds aisBoats attaches the matching entry
+  // as boat.positionHistory.
+  let aisHistoryByMmsi: Record<string, PositionPoint[]> = {};
+  // True while an all_history poll is outstanding (see fetchAllAisHistory).
+  let aisHistoryInFlight = false;
 
   var globalConfig = $state({
     movementSensorName: "",
@@ -342,7 +355,19 @@
     if (reset && new Date() - globalClientLastReset > 1000 * 30) {
       globalLogger.warn("Forcing reconnect b/c session_expired");
       globalData.status = "Forcing reconnect b/c of error: " + e.toString();
+      // Close the client we're abandoning. Dropping the reference alone leaks
+      // it: its WebRTC connection, its listeners and its own reconnect loop
+      // all stay alive beside the replacement, one more per forced reconnect.
+      const stale = globalClient;
       globalClient = null;
+      if (stale) {
+        try {
+          stale.removeAllListeners?.();
+          Promise.resolve(stale.disconnect()).catch(() => {});
+        } catch {
+          // already gone
+        }
+      }
       globalClientLastReset = new Date();
     }
   }
@@ -599,7 +624,7 @@
         );
       }
       if (aisFetches.length === 0) {
-        globalData.aisBoats = [];
+        aisBoats = [];
       } else {
         Promise.all(aisFetches).then((sources) => {
           // Merge sources by mmsi, keeping the entry with the latest
@@ -626,10 +651,10 @@
           // all_history poll) by MMSI. Boats with no recorded history
           // get an empty array — the historical renderer no-ops on
           // those, matching the previous "no track yet" behaviour.
-          globalData.aisBoats = Array.from(byMmsi.values()).map((v) => ({
+          aisBoats = Array.from(byMmsi.values()).map((v) => ({
             ...v.boat,
             sources: Array.from(v.from),
-            positionHistory: globalData.aisHistoryByMmsi[v.boat.mmsi],
+            positionHistory: aisHistoryByMmsi[v.boat.mmsi],
           }));
         });
       }
@@ -728,6 +753,19 @@
   // both report a vessel; web senders mainly fill in boats only they
   // can see.
   async function fetchAllAisHistory(client: any) {
+    // One poll at a time. A busy area's history is a multi-MB reply that can
+    // take most of a minute over the boat's link — far longer than the 10 s
+    // poll interval — so unguarded polls stack up, each slowing the others.
+    if (aisHistoryInFlight) return;
+    aisHistoryInFlight = true;
+    try {
+      await fetchAllAisHistoryOnce(client);
+    } finally {
+      aisHistoryInFlight = false;
+    }
+  }
+
+  async function fetchAllAisHistoryOnce(client: any) {
     const sources: AisSource[] = globalConfig.aisWebSenderNames.map((n) => ({
       name: n,
       web: true,
@@ -745,7 +783,9 @@
         }
       })
     );
-    globalData.aisHistoryByMmsi = Object.assign({}, ...results);
+    aisHistoryByMmsi = Object.assign({}, ...results);
+    // Show the new history now rather than at the next position poll.
+    aisBoats = aisBoats.map((b) => ({ ...b, positionHistory: aisHistoryByMmsi[b.mmsi ?? ""] }));
   }
 
   // Fetch one vessel's history on demand — fired when the user clicks
@@ -758,7 +798,7 @@
   // stopping at the first that has samples.
   async function fetchAisBoatHistory(mmsi: string) {
     if (!globalClient) return;
-    const boat = globalData.aisBoats.find((b) => b.mmsi === mmsi);
+    const boat = aisBoats.find((b) => b.mmsi === mmsi);
     const webFirst = boat?.sources?.includes("web") && !boat?.sources?.includes("ais");
     const web: AisSource[] = globalConfig.aisWebSenderNames.map((n) => ({ name: n, web: true }));
     const ais: AisSource[] = globalConfig.aisSensorName
@@ -774,10 +814,8 @@
         if (!Array.isArray(samples)) continue;
         const points = aisSamplesToPoints(samples);
         if (points.length === 0) continue;
-        globalData.aisHistoryByMmsi[mmsi] = points;
-        globalData.aisBoats = globalData.aisBoats.map((b) =>
-          b.mmsi === mmsi ? { ...b, positionHistory: points } : b
-        );
+        aisHistoryByMmsi[mmsi] = points;
+        aisBoats = aisBoats.map((b) => (b.mmsi === mmsi ? { ...b, positionHistory: points } : b));
         return;
       } catch (e: any) {
         errorHandler(e, "ais boat history [" + src.name + "]");
@@ -1012,8 +1050,23 @@
           globalData.cameraNames.sort();
         }
 
+        // One request per camera at a time. On a stalled link the replies
+        // stop but this loop doesn't, so without the guard a request (and the
+        // frame it eventually carries) queues up every second per camera.
+        // A request older than CAMERA_REQUEST_STALE_MS is presumed lost.
+        const startedAt = cameraInFlight[r.name];
+        if (startedAt && Date.now() - startedAt < CAMERA_REQUEST_STALE_MS) {
+          return;
+        }
+        const requestId = Date.now();
+        cameraInFlight[r.name] = requestId;
+        const requestDone = () => {
+          if (cameraInFlight[r.name] === requestId) delete cameraInFlight[r.name];
+        };
+
         new VIAM.CameraClient(client, r.name)
           .getImages()
+          .finally(requestDone)
           .then(function (images) {
             const img = images.images[0].image;
             var ms = new Date() - start;
@@ -1533,16 +1586,31 @@
     cloudLoopTimeout = setTimeout(updateCloudDataAndLoop, 1000);
   }
 
+  // The cloud loop ticks every second, but the machine's config changes a few
+  // times a day at most, so only ask the cloud for it every
+  // MACHINE_CONFIG_POLL_MS. And only publish it when the text actually
+  // changed: assigning a freshly parsed copy re-runs everything that reads the
+  // config or the folders (the map re-parsed and redrew every area's GeoJSON
+  // each time).
+  const MACHINE_CONFIG_POLL_MS = 30 * 1000;
+  let machineConfigLastFetch = 0;
+  let machineConfigLastJson = "";
+
   async function updateMachineConfig(ac) {
+    if (Date.now() - machineConfigLastFetch < MACHINE_CONFIG_POLL_MS) return;
+
     const part = await ac.getRobotPart(globalClientCloudMetaData.machinePartId);
 
     if (!part || !part.part) {
       throw new Error("Failed to get robot part: part or part.part is undefined");
     }
+    machineConfigLastFetch = Date.now();
 
-    if (part.configJson) {
-      globalData.partConfig = JSON.parse(part.configJson);
-      await updateComponentFolders(ac, globalData.partConfig);
+    if (part.configJson && part.configJson !== machineConfigLastJson) {
+      const parsed = JSON.parse(part.configJson);
+      globalData.partConfig = parsed;
+      await updateComponentFolders(ac, parsed);
+      machineConfigLastJson = part.configJson;
     }
   }
 
@@ -3211,7 +3279,7 @@
           : undefined,
       }}
       zoomModifier={globalConfig.zoomModifier}
-      boats={globalData.aisBoats}
+      boats={aisBoats}
       aircraft={globalData.aircraft}
       adsbConfigured={globalConfig.adsbSensorName !== ""}
       positionHistorical={globalData.posHistory}
@@ -3257,12 +3325,16 @@
       >
         {#if globalData.status === "Connected"}
           <div class="flex gap-2 items-center w-full min-h-12 px-2 border border-success-medium">
-            <PrimeIcon name="broadcast" cx="text-success-dark" />
+            <svg class="w-4 h-4 text-success-dark" viewBox="0 0 24 24" aria-hidden="true">
+              <path d={mdiBroadcast} fill-rule="evenodd" fill="currentColor" />
+            </svg>
             <div class="text-sm text-success-dark">{globalData.status}</div>
           </div>
         {:else}
           <div class="flex gap-2 items-center w-full min-h-12 px-2 border border-info-medium">
-            <PrimeIcon name="broadcast-off" cx="text-info-dark" />
+            <svg class="w-4 h-4 text-info-dark" viewBox="0 0 24 24" aria-hidden="true">
+              <path d={mdiBroadcastOff} fill-rule="evenodd" fill="currentColor" />
+            </svg>
             <div class="text-sm text-info-dark">{globalData.status}</div>
           </div>
         {/if}

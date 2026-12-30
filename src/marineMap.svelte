@@ -7,6 +7,13 @@
   // under the Viam Cloud module proxy.
   import viamLogoUrl from "./assets/viam-logo.png";
   import type { BoatInfo, PositionPoint, Detection, DetectionConfig } from "./lib/BoatInfo";
+  import {
+    buildTrackRuns,
+    depthBucket,
+    MAX_RUN_SEGMENTS,
+    nearestSegmentIndex,
+    type TrackSamples,
+  } from "./lib/trackRuns";
   import { getCountryFromMmsi, flagEmoji } from "./lib/mmsi";
   import type { AnchorStatus } from "./lib/anchorAlarm";
   import { metresToNm } from "./lib/autoRoute";
@@ -1314,7 +1321,6 @@
     navRouteLineFeatures: new Collection<Feature<Geometry>>(),
     navWaypointFeatures: new Collection<Feature<Geometry>>(),
     headingLineFeatures: new Collection<Feature<Geometry>>(),
-    trackFeaturesLastCheck: new Date(0),
     myBoatMarker: null as Feature<Point> | null,
 
     // Track layer references for refreshing styles
@@ -1351,9 +1357,16 @@
     lastCenter: number[] | null;
     lastPosition: number[];
     lastPositions: Record<string, number[]>;
-    trackFeatureIds: Record<string, boolean>;
-    aisTrackFeatureIds: Record<string, boolean>;
+    // The features currently drawing each boat's historical track, so a
+    // re-render can remove exactly those ("myBoat" or an MMSI).
+    historicalFeatures: Record<string, Feature<Geometry>[]>;
+    // The own boat's live track, oldest run first, and the run still being
+    // extended (null until the boat first moves).
+    liveRuns: Feature<LineString>[];
+    liveRunBucket: number | undefined;
     lastPosHistoricalKey: string;
+    // When (ms) the own-boat historical track was last walked.
+    lastPosHistoricalWalk: number;
     // Per-AIS-boat memo of the last-rendered positionHistory: unchanged
     // history skips the re-render, and key presence means the boat has
     // materialized track features (cleared when its track is hidden).
@@ -1371,9 +1384,11 @@
     lastCenter: null,
     lastPosition: [0, 0],
     lastPositions: {},
-    trackFeatureIds: {},
-    aisTrackFeatureIds: {},
+    historicalFeatures: {},
+    liveRuns: [],
+    liveRunBucket: undefined,
     lastPosHistoricalKey: "",
+    lastPosHistoricalWalk: 0,
     aisHistoricalKeys: {},
     realtimeTrackTs: {},
     aisConnectorFeatures: {},
@@ -1388,6 +1403,8 @@
   // realtime window plus a margin can be dropped — historical takes
   // over there anyway.
   const realtimeTsKeepMs = realtimeWindowMs + 5 * 60 * 1000;
+  // How often an unchanged own-boat history is walked again (see updateFromData).
+  const HISTORICAL_REWALK_MS = 30 * 1000;
 
   function updateFromData() {
     if (!mapGlobal.map || !mapGlobal.view) {
@@ -1514,6 +1531,13 @@
       const isWebOnly = (b: BoatInfo) =>
         Array.isArray(b.sources) && b.sources.length > 0 && b.sources.every((s) => s === "web");
       var seen: Record<string, boolean> = {};
+      // One pass to index the existing markers by MMSI, so matching each boat
+      // to its marker isn't a scan of the whole collection (that was
+      // boats x markers lookups on every update).
+      const aisByMmsi: Record<string, Feature<Geometry>> = Object.create(null);
+      mapGlobal.aisFeatures.forEach((f) => {
+        aisByMmsi[f.get("mmsi") as string] = f as Feature<Geometry>;
+      });
       boats.forEach((boat) => {
         var mmsi = boat.mmsi;
         if (!mmsi) {
@@ -1531,20 +1555,29 @@
         // was the main cause of the AIS tab feeling sluggish with
         // many vessels in view.
 
-        for (var i = 0; i < mapGlobal.aisFeatures.getLength(); i++) {
-          var v = mapGlobal.aisFeatures.item(i) as Feature<Geometry>;
-          if (v.get("mmsi") == mmsi) {
+        const v = aisByMmsi[mmsi];
+        if (v) {
+          // Most updates are our own boat moving, with the AIS list unchanged.
+          // Leave an unchanged marker alone: every set() or setGeometry()
+          // fires a change event that makes the layer rebuild its drawing.
+          const cur = (v.getGeometry() as Point | undefined)?.getCoordinates();
+          if (!cur || cur[0] !== boatPos[0] || cur[1] !== boatPos[1]) {
             v.setGeometry(new Point(boatPos));
-            v.set("speed", boat.speed);
-            v.set("heading", boat.heading);
-            v.set("cog", boat.cog);
-            v.set("collisionRisk", collisionRiskMmsis.has(mmsi));
-            v.set("name", boat.name);
-            v.set("visible", isVisible);
-            v.set("length", boat.length);
-            v.set("beam", boat.beam);
-            return;
           }
+          const next: Record<string, any> = {
+            speed: boat.speed,
+            heading: boat.heading,
+            cog: boat.cog,
+            collisionRisk: collisionRiskMmsis.has(mmsi),
+            name: boat.name,
+            visible: isVisible,
+            length: boat.length,
+            beam: boat.beam,
+          };
+          for (const k in next) {
+            if (v.get(k) !== next[k]) v.set(k, next[k]);
+          }
+          return;
         }
 
         mapGlobal.aisFeatures.push(
@@ -1595,11 +1628,19 @@
       const firstTs = positionHistorical[0]?.ts?.getTime?.() ?? "";
       const lastTs = positionHistorical[positionHistorical.length - 1]?.ts?.getTime?.() ?? "";
       const posKey = positionHistorical.length + "-" + depthCount + "-" + firstTs + "-" + lastTs;
-      if (mapInternalState.lastPosHistoricalKey !== posKey) {
-        clearHistoricalTrackFeatures("myBoat");
+      // This runs several times a second (every own-boat reading), and a
+      // walk covers the whole track: a distance calculation and a new line per
+      // point. So walk only when the track changed, and otherwise every
+      // HISTORICAL_REWALK_MS — the repeat is still needed because points age
+      // out of the realtime window and then have to be painted from history
+      // (see renderHistoricalTrack).
+      const nowMs = Date.now();
+      const trackChanged = mapInternalState.lastPosHistoricalKey !== posKey;
+      if (trackChanged || nowMs - mapInternalState.lastPosHistoricalWalk >= HISTORICAL_REWALK_MS) {
         mapInternalState.lastPosHistoricalKey = posKey;
+        mapInternalState.lastPosHistoricalWalk = nowMs;
+        renderHistoricalTrack("myBoat", positionHistorical);
       }
-      renderHistoricalTrack("myBoat", positionHistorical, "myBoat");
     }
 
     if (boats) {
@@ -1651,9 +1692,8 @@
           last.ts instanceof Date ? last.ts.getTime() : ""
         }`;
         if (mapInternalState.aisHistoricalKeys[mmsi] === key) return;
-        clearHistoricalTrackFeatures(mmsi);
         mapInternalState.aisHistoricalKeys[mmsi] = key;
-        renderHistoricalTrack(mmsi, history, `ais-${mmsi}`);
+        renderHistoricalTrack(mmsi, history);
       });
 
       // Boats removed from the list leave no orphaned track features behind.
@@ -1689,42 +1729,22 @@
     if (changed) mapGlobal.aisTrackLayer?.changed();
   }
 
-  // Prune old track features to prevent memory leaks
+  // The live track keeps this much. The history fetched from the cloud covers
+  // the same span, so nothing older would be drawn after a reload anyway.
+  const LIVE_TRACK_KEEP_MS = 24 * 60 * 60 * 1000;
+
+  // Drop live-track runs that ended more than LIVE_TRACK_KEEP_MS ago, so a
+  // display left running for days doesn't accumulate track without bound.
   function pruneOldTrackFeatures() {
-    const maxFeatures = 20000; // Hardcoded limit
-    const maxAge = 24 * 60 * 60 * 1000; // 24 hours in milliseconds
-
-    // Remove oldest features if over limit (my boat track)
-    if (mapGlobal.trackFeatures.getLength() > maxFeatures) {
-      const toRemove = mapGlobal.trackFeatures.getLength() - maxFeatures;
-      for (let i = 0; i < toRemove; i++) {
-        const trackFeat = mapGlobal.trackFeatures.item(0);
-        if (trackFeat) {
-          delete mapInternalState.trackFeatureIds[trackFeat.get("myid")];
-        }
-        mapGlobal.trackFeatures.removeAt(0);
-      }
-    }
-
-    // Remove oldest features if over limit (AIS track)
-    if (mapGlobal.aisTrackFeatures.getLength() > maxFeatures) {
-      const toRemove = mapGlobal.aisTrackFeatures.getLength() - maxFeatures;
-      for (let i = 0; i < toRemove; i++) {
-        const aisFeat = mapGlobal.aisTrackFeatures.item(0);
-        if (aisFeat) {
-          delete mapInternalState.aisTrackFeatureIds[aisFeat.get("myid")];
-        }
-        mapGlobal.aisTrackFeatures.removeAt(0);
-      }
-    }
-
-    // Periodically clear trackFeatureIds to prevent dictionary memory leak
-    const now = new Date();
-    const timeSinceLastCheck = now.getTime() - mapGlobal.trackFeaturesLastCheck.getTime();
-    if (timeSinceLastCheck > maxAge) {
-      mapInternalState.trackFeatureIds = {};
-      mapInternalState.aisTrackFeatureIds = {};
-      mapGlobal.trackFeaturesLastCheck = now;
+    const cutoff = Date.now() - LIVE_TRACK_KEEP_MS;
+    const runs = mapInternalState.liveRuns;
+    // Never the last run: it is the one still being extended.
+    while (runs.length > 1) {
+      const ts = (runs[0].get("samples") as TrackSamples).ts;
+      const endedAt = ts[ts.length - 1];
+      if (endedAt === undefined || endedAt >= cutoff) break;
+      mapGlobal.trackFeatures.remove(runs[0]);
+      runs.shift();
     }
   }
 
@@ -1732,7 +1752,6 @@
   function getTrackCollections(boatId: string) {
     const isAis = boatId !== "myBoat";
     return {
-      featureIds: isAis ? mapInternalState.aisTrackFeatureIds : mapInternalState.trackFeatureIds,
       features: isAis ? mapGlobal.aisTrackFeatures : mapGlobal.trackFeatures,
       type: isAis ? "ais-track" : "track",
     };
@@ -2795,9 +2814,17 @@
     return src;
   }
 
+  // The styles last built for each AIS marker, with everything they were
+  // built from. A marker's style is asked for on every repaint of the layer
+  // (any boat moving, any pan or zoom), and nearly always nothing about that
+  // marker changed — so hand back the same objects instead of building an
+  // Icon, a Style and a projection line per boat per repaint.
+  const aisStyleCache = new WeakMap<Feature<Geometry>, { key: string; styles: Style[] }>();
+  const NO_STYLES: Style[] = [];
+
   function aisStyleFunction(feature: Feature<Geometry>): Style[] {
     const visible = feature.get("visible") ?? false;
-    if (!visible) return [];
+    if (!visible) return NO_STYLES;
 
     const cog = feature.get("cog") as number | null | undefined;
     const heading = feature.get("heading") as number | null | undefined;
@@ -2815,41 +2842,54 @@
     const lengthScale = dimScaleFactor(length, DEFAULT_BOAT_LENGTH_M);
     const myLengthScale = dimScaleFactor(myBoat?.length, DEFAULT_BOAT_LENGTH_M);
     const cappedScale = Math.min(lengthScale, myLengthScale);
+    const src = aisTriangleSrc(cappedScale, collisionRisk);
 
-    const styles: Style[] = [
-      new Style({
-        image: new Icon({
-          src: aisTriangleSrc(cappedScale, collisionRisk),
-          rotation: rotation,
-          rotateWithView: true,
-        }),
-      }),
-    ];
-
+    // The projection line, when it shows: where it starts and how far it runs.
+    let start: number[] | null = null;
     if (cog != null && Number.isFinite(cog) && speed != null && speed > 1) {
       const projOption = mapGlobal.layerOptions.find((l) => l.name === "ais-projection");
       // A collision risk always shows its projection, whatever the toggle says.
       if (projOption?.on || collisionRisk) {
         const geom = feature.getGeometry();
         if (geom && geom.getType() === "Point") {
-          const start = (geom as Point).getCoordinates();
-          const distMeters = speed * 1852 * (aisProjectionMinutes / 60);
-          const bearingRad = (cog * Math.PI) / 180;
-          const tip = sphereOffset(start, distMeters, bearingRad);
-          styles.push(
-            new Style({
-              geometry: new LineString([start, tip]),
-              stroke: new Stroke({
-                color: collisionRisk ? COLLISION_RISK_COLOR : "#1e6fff",
-                width: 2,
-                lineDash: [4, 4],
-              }),
-            })
-          );
+          start = (geom as Point).getCoordinates();
         }
       }
     }
 
+    const key = start
+      ? `${src}|${rotation}|${start[0]}|${start[1]}|${cog}|${speed}|${aisProjectionMinutes}`
+      : `${src}|${rotation}`;
+    const cached = aisStyleCache.get(feature);
+    if (cached && cached.key === key) return cached.styles;
+
+    const styles: Style[] = [
+      new Style({
+        image: new Icon({
+          src,
+          rotation: rotation,
+          rotateWithView: true,
+        }),
+      }),
+    ];
+
+    if (start) {
+      const distMeters = (speed as number) * 1852 * (aisProjectionMinutes / 60);
+      const bearingRad = ((cog as number) * Math.PI) / 180;
+      const tip = sphereOffset(start, distMeters, bearingRad);
+      styles.push(
+        new Style({
+          geometry: new LineString([start, tip]),
+          stroke: new Stroke({
+            color: collisionRisk ? COLLISION_RISK_COLOR : "#1e6fff",
+            width: 2,
+            lineDash: [4, 4],
+          }),
+        })
+      );
+    }
+
+    aisStyleCache.set(feature, { key, styles });
     return styles;
   }
 
@@ -2919,11 +2959,34 @@
     return `rgba(${r}, ${g}, 0, ${opacity})`;
   }
 
+  // Track styles are shared, keyed by colour and dash. A style object per
+  // feature per redraw was thousands of allocations every time a track layer
+  // repainted. The colours are a small fixed set (see depthBucket), so the
+  // cache cannot grow.
+  const HIDDEN_TRACK_STYLE = new Style({});
+  const trackStyleCache: Record<string, Style> = {};
+  function trackLineStyle(color: string, isGap: boolean): Style {
+    const key = color + (isGap ? "|gap" : "");
+    let style = trackStyleCache[key];
+    if (!style) {
+      style = new Style({
+        stroke: new Stroke({
+          color: color,
+          width: 1.5,
+          lineDash: isGap ? [2, 6] : undefined,
+        }),
+      });
+      trackStyleCache[key] = style;
+    }
+    return style;
+  }
+  let detectionStyle: Style | null = null;
+
   function createTrackStyleFunction(defaultBoatId: string) {
     return function (feature: any) {
       const boatId = feature.get("boatId") || defaultBoatId;
       if (!effectiveVisibleBoats.has(boatId)) {
-        return new Style({}); // Hidden - return empty style
+        return HIDDEN_TRACK_STYLE;
       }
 
       // When a popup is open on a boat, suppress every other boat's track
@@ -2931,16 +2994,16 @@
       if (popupState.visible) {
         const selectedBoatId = popupState.content.isMyBoat ? "myBoat" : popupState.content.mmsi;
         if (selectedBoatId && boatId !== selectedBoatId) {
-          return new Style({});
+          return HIDDEN_TRACK_STYLE;
         }
       }
 
       // Detection features get triangle style
       if (feature.get("type") === "detection") {
-        return createDetectionStyle();
+        return (detectionStyle ??= createDetectionStyle());
       }
 
-      const isGap = feature.get("isGap");
+      const isGap = feature.get("isGap") === true;
       const opacity = isGap ? 0.33 : 1.0;
       const depth = feature.get("depth");
 
@@ -2953,30 +3016,16 @@
         color = `rgba(0, 0, 255, ${opacity})`;
       }
 
-      return new Style({
-        stroke: new Stroke({
-          color: color,
-          width: 1.5,
-          lineDash: isGap ? [2, 6] : undefined,
-        }),
-      });
+      return trackLineStyle(color, isGap);
     };
   }
 
   function clearHistoricalTrackFeatures(boatId: string): void {
-    const { featureIds, features } = getTrackCollections(boatId);
-    // Remove this boat's features that have a "myid" (historical) — keep live
-    // track features, and other boats' tracks (the AIS collection is shared
-    // by the whole fleet). Iterate backwards so removeAt doesn't shift
-    // unvisited items.
-    for (let i = features.getLength() - 1; i >= 0; i--) {
-      const f = features.item(i);
-      const myid = f.get("myid");
-      if (myid && f.get("boatId") === boatId) {
-        delete featureIds[myid];
-        features.removeAt(i);
-      }
-    }
+    const drawn = mapInternalState.historicalFeatures[boatId];
+    if (!drawn) return;
+    const { features } = getTrackCollections(boatId);
+    for (const f of drawn) features.remove(f);
+    delete mapInternalState.historicalFeatures[boatId];
   }
 
   // One reused feature per boat, geometry updated in place — this runs
@@ -3017,42 +3066,6 @@
     delete mapInternalState.aisConnectorFeatures[boatId];
   }
 
-  function addTrackFeature(
-    id: string,
-    g: Geometry,
-    boatId: string = "myBoat",
-    isGap: boolean = false,
-    depth?: number,
-    ts?: number,
-    speedKn?: number
-  ) {
-    const { featureIds, features, type } = getTrackCollections(boatId);
-
-    if (featureIds[id] == true) {
-      return;
-    }
-
-    featureIds[id] = true;
-
-    features.push(
-      new Feature({
-        type: type,
-        boatId: boatId,
-        myid: id,
-        geometry: g,
-        isGap: isGap,
-        depth: depth,
-        // Millis. Records when the boat arrived at the *end* of this
-        // segment so the hover tooltip can answer "what time was I here?"
-        ts: ts,
-        // Average speed over the segment (knots), for the hover tooltip.
-        speedKn: speedKn,
-      })
-    );
-
-    pruneOldTrackFeatures();
-  }
-
   // Record a track point for any boat, updating lastPositions and adding feature if moved
   function recordTrackPoint(boatId: string, position: number[]): void {
     const lastPosKey = boatId === "myBoat" ? null : boatId;
@@ -3072,24 +3085,53 @@
     const diff = pointDiff(lastPos, position);
     if (diff > 0.0000001) {
       const { features, type } = getTrackCollections(boatId);
+      // Time the boat arrived at `position`. Powers the hover tooltip; the
+      // realtime tail array tracked just below is for a different purpose
+      // (deduping vs historical render).
+      const arrivedAt = Date.now();
+      // Live sensor values at the moment the segment was laid down, for the
+      // hover tooltip (and depth coloring). Only myBoat is recorded through
+      // here, so the own-boat props are the right source.
+      const segDepth = depth ?? undefined;
+      const segSpeed = sog ?? undefined;
+      const bucket = depthBucket(segDepth);
 
-      features.push(
-        new Feature({
+      // Extend the current run rather than adding a feature per fix: same
+      // line on screen, a few dozen bytes per fix instead of several kB. A
+      // new run starts when the depth colour changes or the run is full.
+      const runs = mapInternalState.liveRuns;
+      const run = boatId === "myBoat" ? runs[runs.length - 1] : undefined;
+      const samples = run?.get("samples") as TrackSamples | undefined;
+      if (
+        run &&
+        samples &&
+        mapInternalState.liveRunBucket === bucket &&
+        samples.ts.length < MAX_RUN_SEGMENTS
+      ) {
+        samples.ts.push(arrivedAt);
+        samples.depth.push(segDepth);
+        samples.speedKn.push(segSpeed);
+        run.getGeometry()!.appendCoordinate(position);
+      } else {
+        const f = new Feature({
           type: type,
           boatId: boatId,
           geometry: new LineString([lastPos, position]),
-          // Time the boat arrived at `position`. Powers the hover
-          // tooltip; the realtime tail array tracked just below is for
-          // a different purpose (deduping vs historical render).
-          ts: Date.now(),
-          // Live sensor values at the moment the segment was laid down,
-          // for the hover tooltip (and depth coloring). Only myBoat is
-          // recorded through here, so the own-boat props are the right
-          // source.
-          depth: depth ?? undefined,
-          speedKn: sog ?? undefined,
-        })
-      );
+          // The depth the whole run is coloured by; exact readings are in
+          // `samples`, one entry per segment.
+          depth: bucket,
+          samples: {
+            ts: [arrivedAt],
+            depth: [segDepth],
+            speedKn: [segSpeed],
+          } satisfies TrackSamples,
+        });
+        features.push(f);
+        if (boatId === "myBoat") {
+          runs.push(f);
+          mapInternalState.liveRunBucket = bucket;
+        }
+      }
 
       // Record the timestamp so renderHistoricalTrack can tell which
       // historical points are already covered by realtime. Append-only
@@ -3168,12 +3210,14 @@
   // in realtime get filled in by historical.
   //
   // Cap on how many points a single AIS boat's track materializes — fleet
-  // tracks can run ~43k points (per-minute, 30 days), far past the feature
-  // cap in pruneOldTrackFeatures. myBoat is never decimated; its track
+  // tracks can run ~43k points (per-minute, 30 days), more than is worth
+  // drawing for every boat in view. myBoat is never decimated; its track
   // carries per-point depth for depth coloring.
   const maxAisTrackPoints = 4000;
 
-  function renderHistoricalTrack(boatId: string, history: PositionPoint[], idPrefix: string): void {
+  function renderHistoricalTrack(boatId: string, history: PositionPoint[]): void {
+    clearHistoricalTrackFeatures(boatId);
+
     if (boatId !== "myBoat" && history.length > maxAisTrackPoints) {
       const stride = Math.ceil(history.length / maxAisTrackPoints);
       const sampled: PositionPoint[] = [];
@@ -3186,64 +3230,29 @@
       history = sampled;
     }
 
-    const now = Date.now();
-    const realtimeWindowStart = now - realtimeWindowMs;
+    const realtimeWindowStart = Date.now() - realtimeWindowMs;
+    // Points without a timestamp (e.g. legacy AIS positionHistory, or
+    // albertboat fetch) can't be checked against realtime, so buildTrackRuns
+    // always paints them.
+    const runs = buildTrackRuns(
+      history,
+      (ts) => ts >= realtimeWindowStart && realtimeCoversTs(boatId, ts)
+    );
 
-    let prev: number[] | null = null;
-    let prevPoint: PositionPoint | null = null;
-    let prevTs: number | null = null;
-
-    history.forEach((p) => {
-      const pp = [p.lng, p.lat];
-
-      // Some history sources (e.g. legacy AIS positionHistory, or albertboat
-      // fetch) don't carry per-point timestamps. Without a ts we can't run
-      // the realtime hand-off check, so paint unconditionally — same
-      // behaviour as before the hand-off rule existed.
-      let ts: number | null = null;
-      if (p.ts instanceof Date) {
-        const t = p.ts.getTime();
-        if (!Number.isNaN(t)) ts = t;
-      }
-
-      if (prev && prevPoint) {
-        let skip = false;
-        if (ts !== null && ts >= realtimeWindowStart && realtimeCoversTs(boatId, ts)) {
-          skip = true;
-        }
-
-        if (!skip) {
-          // Calculate distance between consecutive points
-          const distanceNM = calculateDistanceNM(prevPoint.lat, prevPoint.lng, p.lat, p.lng);
-
-          // Mark as gap if points are more than 10 nautical miles apart
-          const isGap = distanceNM >= 10;
-
-          // Average speed over the segment, for the hover tooltip. Gap
-          // segments (offline stretches) would report a meaningless
-          // crawl-across-the-gap number, so they get none. History
-          // arrives newest-first, so take the time delta's magnitude.
-          let speedKn: number | undefined;
-          if (!isGap && ts !== null && prevTs !== null && ts !== prevTs) {
-            speedKn = distanceNM / (Math.abs(ts - prevTs) / 3600000);
-          }
-
-          addTrackFeature(
-            `${idPrefix}-line-${p.lng}-${p.lat}`,
-            new LineString([prev, pp]),
-            boatId,
-            isGap,
-            p.depth,
-            ts ?? undefined,
-            speedKn
-          );
-        }
-      }
-
-      prev = pp;
-      prevPoint = p;
-      prevTs = ts;
-    });
+    const { features, type } = getTrackCollections(boatId);
+    const drawn = runs.map(
+      (run) =>
+        new Feature({
+          type: type,
+          boatId: boatId,
+          geometry: new LineString(run.coords),
+          isGap: run.isGap,
+          depth: run.depth,
+          samples: run.samples,
+        })
+    );
+    mapInternalState.historicalFeatures[boatId] = drawn;
+    features.extend(drawn);
   }
 
   async function probeMyBoatIcon() {
@@ -5037,21 +5046,32 @@
     mapGlobal.map.on("click", mapClickHandler);
 
     // Change cursor on hover over boats + show depth tooltip on track hover
+    // Whether a layer holds anything clickable. The answer is remembered per
+    // source revision: this runs for every layer on every mouse move, and
+    // getFeatures() copies the layer's whole feature list (the track layers
+    // hold thousands of segments).
+    const clickableCache = new WeakMap<object, { revision: number; result: boolean }>();
+    const layerHasClickableFeature = (layer: any): boolean => {
+      const source = layer.getSource?.();
+      if (!source?.getFeatures || !source.getRevision) return false;
+      const revision = source.getRevision();
+      const cached = clickableCache.get(source);
+      if (cached && cached.revision === revision) return cached.result;
+      const result = source
+        .getFeatures()
+        .some(
+          (f: Feature) =>
+            f.get("type") === "ais" ||
+            f.get("type") === "geoMarker" ||
+            f.get("type") === "detection"
+        );
+      clickableCache.set(source, { revision, result });
+      return result;
+    };
+
     mapPointerHandler = function (evt: any) {
       const hit = mapGlobal.map!.hasFeatureAtPixel(evt.pixel, {
-        layerFilter: (layer) => {
-          return (
-            (layer as any)
-              .getSource()
-              ?.getFeatures?.()
-              ?.some?.(
-                (f: Feature) =>
-                  f.get("type") === "ais" ||
-                  f.get("type") === "geoMarker" ||
-                  f.get("type") === "detection"
-              ) ?? false
-          );
-        },
+        layerFilter: layerHasClickableFeature,
       });
       mapGlobal.map!.getTargetElement()!.style.cursor =
         measureActive || addWaypointActive || pickPointActive ? "crosshair" : hit ? "pointer" : "";
@@ -5172,9 +5192,16 @@
         (feature) => {
           if (trackDetailFound) return;
           if (feature.get("boatId") !== "myBoat") return;
-          const ts = feature.get("ts");
-          const segDepth = feature.get("depth");
-          const segSpeed = feature.get("speedKn");
+          // A track feature is a run of segments; find the one under the
+          // cursor and read its values from the run's sample arrays.
+          const samples = feature.get("samples") as TrackSamples | undefined;
+          const geom = (feature as Feature).getGeometry();
+          if (!samples || !geom || geom.getType() !== "LineString") return;
+          const seg = nearestSegmentIndex((geom as LineString).getCoordinates(), evt.coordinate);
+          if (seg < 0) return;
+          const ts = samples.ts[seg];
+          const segDepth = samples.depth[seg];
+          const segSpeed = samples.speedKn[seg];
           const parts: string[] = [];
           if (typeof ts === "number") parts.push(formatTrackTime(ts));
           if (typeof segDepth === "number" && isFinite(segDepth)) {

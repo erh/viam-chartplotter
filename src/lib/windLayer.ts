@@ -56,6 +56,13 @@ export interface WeatherLayerHandle {
   } | null;
   /** Underlying ol-wind layer instance. */
   layer: any;
+  /**
+   * Tell the layer whether it is being shown. While hidden it stops
+   * prefetching neighbouring forecast hours, and on being hidden it drops
+   * every cached hour but the one loaded — each is tens of MB of parsed
+   * JSON that nothing can look at.
+   */
+  setActive(active: boolean): void;
 }
 
 export interface SetupWeatherOptions {
@@ -217,7 +224,18 @@ export async function setupWeatherLayer(
       .catch(() => {})
       .finally(() => inflightPrefetch.delete(key));
   }
+  // Whether the layer is on in the panel (and its parent group with it).
+  // Read from layerOptions at setup, since a saved layer state can have it on
+  // from the first frame; setActive keeps it current afterwards.
+  const optionOn = (name: string | undefined): boolean =>
+    name === undefined ||
+    (mapGlobal.layerOptions.find((l) => l.name === name)?.on ?? true);
+  let active =
+    (mapGlobal.layerOptions.find((l) => l.name === opts.layerName)?.on ?? false) &&
+    optionOn(opts.parent);
   function prefetchNeighbors(model: string, fh: number) {
+    // Hidden layer: don't download and parse hours nobody is scrubbing to.
+    if (!active) return;
     prefetch(model, fh + 3);
     prefetch(model, fh - 3);
     prefetch(model, fh + 6);
@@ -283,6 +301,14 @@ export async function setupWeatherLayer(
   (window as any)[`__${opts.layerName}`] = windLayer;
 
   installProjectionPatches(windLayer);
+
+  // ol-wind's onRemove calls renderer.wind.stop() unguarded, but `wind` only
+  // exists once the layer has drawn a frame. Switched on above its max zoom
+  // it never draws, so switching it off again threw out of the map's layer
+  // removal and left the layer unable to come back.
+  windLayer.onRemove = function () {
+    this.getRenderer?.()?.wind?.stop?.();
+  };
 
   // Common path used by both setForecastHour and setModel — re-fetches
   // the JSON for the requested (model, fh) pair and re-binds the
@@ -363,6 +389,18 @@ export async function setupWeatherLayer(
     async setModel(modelName: string) {
       if (modelName === currentModel) return null;
       return await loadInto(modelName, currentFh);
+    },
+    setActive(next: boolean) {
+      if (next === active) return;
+      active = next;
+      if (active) {
+        prefetchNeighbors(currentModel, currentFh);
+        return;
+      }
+      const keep = cacheKey(currentModel, currentFh);
+      for (const key of Array.from(dataCache.keys())) {
+        if (key !== keep) dataCache.delete(key);
+      }
     },
   };
 }
