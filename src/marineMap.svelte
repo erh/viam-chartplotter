@@ -1354,6 +1354,8 @@
     trackFeatureIds: Record<string, boolean>;
     aisTrackFeatureIds: Record<string, boolean>;
     lastPosHistoricalKey: string;
+    // When (ms) the own-boat historical track was last walked.
+    lastPosHistoricalWalk: number;
     // Per-AIS-boat memo of the last-rendered positionHistory: unchanged
     // history skips the re-render, and key presence means the boat has
     // materialized track features (cleared when its track is hidden).
@@ -1374,6 +1376,7 @@
     trackFeatureIds: {},
     aisTrackFeatureIds: {},
     lastPosHistoricalKey: "",
+    lastPosHistoricalWalk: 0,
     aisHistoricalKeys: {},
     realtimeTrackTs: {},
     aisConnectorFeatures: {},
@@ -1388,6 +1391,8 @@
   // realtime window plus a margin can be dropped — historical takes
   // over there anyway.
   const realtimeTsKeepMs = realtimeWindowMs + 5 * 60 * 1000;
+  // How often an unchanged own-boat history is walked again (see updateFromData).
+  const HISTORICAL_REWALK_MS = 30 * 1000;
 
   function updateFromData() {
     if (!mapGlobal.map || !mapGlobal.view) {
@@ -1514,6 +1519,13 @@
       const isWebOnly = (b: BoatInfo) =>
         Array.isArray(b.sources) && b.sources.length > 0 && b.sources.every((s) => s === "web");
       var seen: Record<string, boolean> = {};
+      // One pass to index the existing markers by MMSI, so matching each boat
+      // to its marker isn't a scan of the whole collection (that was
+      // boats x markers lookups on every update).
+      const aisByMmsi: Record<string, Feature<Geometry>> = Object.create(null);
+      mapGlobal.aisFeatures.forEach((f) => {
+        aisByMmsi[f.get("mmsi") as string] = f as Feature<Geometry>;
+      });
       boats.forEach((boat) => {
         var mmsi = boat.mmsi;
         if (!mmsi) {
@@ -1531,20 +1543,29 @@
         // was the main cause of the AIS tab feeling sluggish with
         // many vessels in view.
 
-        for (var i = 0; i < mapGlobal.aisFeatures.getLength(); i++) {
-          var v = mapGlobal.aisFeatures.item(i) as Feature<Geometry>;
-          if (v.get("mmsi") == mmsi) {
+        const v = aisByMmsi[mmsi];
+        if (v) {
+          // Most updates are our own boat moving, with the AIS list unchanged.
+          // Leave an unchanged marker alone: every set() or setGeometry()
+          // fires a change event that makes the layer rebuild its drawing.
+          const cur = (v.getGeometry() as Point | undefined)?.getCoordinates();
+          if (!cur || cur[0] !== boatPos[0] || cur[1] !== boatPos[1]) {
             v.setGeometry(new Point(boatPos));
-            v.set("speed", boat.speed);
-            v.set("heading", boat.heading);
-            v.set("cog", boat.cog);
-            v.set("collisionRisk", collisionRiskMmsis.has(mmsi));
-            v.set("name", boat.name);
-            v.set("visible", isVisible);
-            v.set("length", boat.length);
-            v.set("beam", boat.beam);
-            return;
           }
+          const next: Record<string, any> = {
+            speed: boat.speed,
+            heading: boat.heading,
+            cog: boat.cog,
+            collisionRisk: collisionRiskMmsis.has(mmsi),
+            name: boat.name,
+            visible: isVisible,
+            length: boat.length,
+            beam: boat.beam,
+          };
+          for (const k in next) {
+            if (v.get(k) !== next[k]) v.set(k, next[k]);
+          }
+          return;
         }
 
         mapGlobal.aisFeatures.push(
@@ -1595,11 +1616,22 @@
       const firstTs = positionHistorical[0]?.ts?.getTime?.() ?? "";
       const lastTs = positionHistorical[positionHistorical.length - 1]?.ts?.getTime?.() ?? "";
       const posKey = positionHistorical.length + "-" + depthCount + "-" + firstTs + "-" + lastTs;
-      if (mapInternalState.lastPosHistoricalKey !== posKey) {
+      // This runs several times a second (every own-boat reading), and a
+      // walk covers the whole track: a distance calculation and a new line per
+      // point. So walk only when the track changed, and otherwise every
+      // HISTORICAL_REWALK_MS — the repeat is still needed because points age
+      // out of the realtime window and then have to be painted from history
+      // (see renderHistoricalTrack).
+      const nowMs = Date.now();
+      const trackChanged = mapInternalState.lastPosHistoricalKey !== posKey;
+      if (trackChanged) {
         clearHistoricalTrackFeatures("myBoat");
         mapInternalState.lastPosHistoricalKey = posKey;
       }
-      renderHistoricalTrack("myBoat", positionHistorical, "myBoat");
+      if (trackChanged || nowMs - mapInternalState.lastPosHistoricalWalk >= HISTORICAL_REWALK_MS) {
+        mapInternalState.lastPosHistoricalWalk = nowMs;
+        renderHistoricalTrack("myBoat", positionHistorical, "myBoat");
+      }
     }
 
     if (boats) {
@@ -5037,21 +5069,32 @@
     mapGlobal.map.on("click", mapClickHandler);
 
     // Change cursor on hover over boats + show depth tooltip on track hover
+    // Whether a layer holds anything clickable. The answer is remembered per
+    // source revision: this runs for every layer on every mouse move, and
+    // getFeatures() copies the layer's whole feature list (the track layers
+    // hold thousands of segments).
+    const clickableCache = new WeakMap<object, { revision: number; result: boolean }>();
+    const layerHasClickableFeature = (layer: any): boolean => {
+      const source = layer.getSource?.();
+      if (!source?.getFeatures || !source.getRevision) return false;
+      const revision = source.getRevision();
+      const cached = clickableCache.get(source);
+      if (cached && cached.revision === revision) return cached.result;
+      const result = source
+        .getFeatures()
+        .some(
+          (f: Feature) =>
+            f.get("type") === "ais" ||
+            f.get("type") === "geoMarker" ||
+            f.get("type") === "detection"
+        );
+      clickableCache.set(source, { revision, result });
+      return result;
+    };
+
     mapPointerHandler = function (evt: any) {
       const hit = mapGlobal.map!.hasFeatureAtPixel(evt.pixel, {
-        layerFilter: (layer) => {
-          return (
-            (layer as any)
-              .getSource()
-              ?.getFeatures?.()
-              ?.some?.(
-                (f: Feature) =>
-                  f.get("type") === "ais" ||
-                  f.get("type") === "geoMarker" ||
-                  f.get("type") === "detection"
-              ) ?? false
-          );
-        },
+        layerFilter: layerHasClickableFeature,
       });
       mapGlobal.map!.getTargetElement()!.style.cursor =
         measureActive || addWaypointActive || pickPointActive ? "crosshair" : hit ? "pointer" : "";
