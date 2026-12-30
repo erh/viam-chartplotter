@@ -26,6 +26,12 @@ func IngestCellFile(ctx context.Context, coll *mongo.Collection, cellName, path 
 	if err != nil {
 		return IngestStats{}, err
 	}
+	return storeCell(ctx, coll, res)
+}
+
+// storeCell writes a parsed cell: its features, minus any it no longer has, and
+// last the metadata that marks it loaded.
+func storeCell(ctx context.Context, coll *mongo.Collection, res ParseResult) (IngestStats, error) {
 	applied, writeErrs, err := UpsertDocs(ctx, coll, res.Docs, 0)
 	if err != nil {
 		return IngestStats{}, err

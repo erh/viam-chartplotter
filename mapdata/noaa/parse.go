@@ -63,6 +63,9 @@ type CellMeta struct {
 	UpdateNumber  string `bson:"updateNumber"`
 	FeatureCount  int    `bson:"featureCount"`
 	ParserVersion int    `bson:"parserVersion,omitempty"`
+	// Fingerprint identifies the files a chart-directory cell was loaded from;
+	// see IngestDirs. Empty for NOAA cells, which dedup on edition and update.
+	Fingerprint string `bson:"fingerprint,omitempty"`
 }
 
 // IsCurrent reports whether a cell ingested with this metadata is up to date

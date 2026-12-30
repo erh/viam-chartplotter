@@ -52,6 +52,12 @@ type DataSyncConfig struct {
 	MaxScale int `json:"max_scale,omitempty"` // 0 = no bound
 	Parallel int `json:"parallel,omitempty"`  // concurrent cell downloads (default 4)
 
+	// ChartDirs are directories on this machine to search, recursively and after
+	// each NOAA pass, for more charts to load. NOAA's own cells take
+	// precedence, and otherwise the more detailed chart wins. See
+	// noaa.IngestDirs.
+	ChartDirs []string `json:"chart_dirs,omitempty"`
+
 	// IntervalHours between sync passes (default 24). Re-runs are cheap — cells
 	// whose edition+update already match in Mongo are skipped.
 	IntervalHours int `json:"interval_hours,omitempty"`
@@ -61,6 +67,11 @@ type DataSyncConfig struct {
 func (c *DataSyncConfig) Validate(path string) ([]string, []string, error) {
 	if c.MongoURI == "" {
 		return nil, nil, fmt.Errorf("%s: mongo_uri required", path)
+	}
+	for _, dir := range c.ChartDirs {
+		if !filepath.IsAbs(dir) {
+			return nil, nil, fmt.Errorf("%s: chart_dirs entry %q must be an absolute path", path, dir)
+		}
 	}
 	return nil, nil, nil
 }
@@ -106,6 +117,8 @@ type dataSync struct {
 	lastRun  time.Time
 	lastStat noaa.IngestStats
 	lastErr  string
+	lastDirs noaa.DirStats
+	dirsErr  string
 }
 
 func newDataSync(ctx context.Context, _ resource.Dependencies, conf resource.Config, logger logging.Logger) (resource.Resource, error) {
@@ -168,6 +181,34 @@ func (d *dataSync) runLoop(ctx context.Context) {
 }
 
 func (d *dataSync) runOnce(ctx context.Context) {
+	d.syncNOAA(ctx)
+	// Runs even when the NOAA pass failed, so a boat without internet can still
+	// load charts from its own disk.
+	if len(d.cfg.ChartDirs) > 0 && ctx.Err() == nil {
+		d.syncChartDirs(ctx)
+	}
+}
+
+func (d *dataSync) syncChartDirs(ctx context.Context) {
+	low := noaa.OpenLowZoomCollectionIfBuilt(ctx, d.coll.Database())
+	stats, err := noaa.IngestDirs(ctx, d.coll, low, d.cfg.ChartDirs,
+		func(format string, a ...any) { d.logger.Infof(format, a...) })
+	d.mu.Lock()
+	d.lastDirs = stats
+	d.dirsErr = ""
+	if err != nil {
+		d.dirsErr = err.Error()
+	}
+	d.mu.Unlock()
+	if err != nil {
+		d.logger.Warnf("datasync: chart dirs: %v", err)
+		return
+	}
+	d.logger.Infof("datasync: chart dirs: %d cells, %d features, %d unchanged, %d left to NOAA, %d unsupported files, %d errors",
+		stats.Cells, stats.Docs, stats.Unchanged, stats.NOAAWins, len(stats.Unsupported), len(stats.Errors))
+}
+
+func (d *dataSync) syncNOAA(ctx context.Context) {
 	d.logger.Infof("datasync: syncing entire NOAA ENC catalog (worldwide)")
 	stats, err := noaa.IngestAll(ctx, d.coll, d.store,
 		d.cfg.MinScale, d.cfg.MaxScale, d.cfg.Parallel,
@@ -204,6 +245,15 @@ func (d *dataSync) Close(_ context.Context) error {
 	return nil
 }
 
+// toAnySlice converts to the only list type DoCommand responses can carry.
+func toAnySlice(in []string) []interface{} {
+	out := make([]interface{}, 0, len(in))
+	for _, s := range in {
+		out = append(out, s)
+	}
+	return out
+}
+
 // DoCommand: {"command":"status"} reports the last run; {"command":"sync_now"}
 // triggers an immediate sync in the background.
 func (d *dataSync) DoCommand(ctx context.Context, cmd map[string]interface{}) (map[string]interface{}, error) {
@@ -211,14 +261,28 @@ func (d *dataSync) DoCommand(ctx context.Context, cmd map[string]interface{}) (m
 	case "", "status":
 		d.mu.Lock()
 		defer d.mu.Unlock()
-		return map[string]interface{}{
+		out := map[string]interface{}{
 			"lastRun":      d.lastRun.Format(time.RFC3339),
 			"cells":        d.lastStat.Cells,
 			"features":     d.lastStat.Docs,
 			"cellsSkipped": d.lastStat.CellsSkipped,
 			"writeErrors":  d.lastStat.WriteErrors,
 			"lastError":    d.lastErr,
-		}, nil
+		}
+		if len(d.cfg.ChartDirs) > 0 {
+			out["chartDirs"] = map[string]interface{}{
+				"cells":       d.lastDirs.Cells,
+				"features":    d.lastDirs.Docs,
+				"writeErrors": d.lastDirs.WriteErrors,
+				"unchanged":   d.lastDirs.Unchanged,
+				"noaaWins":    d.lastDirs.NOAAWins,
+				"duplicates":  d.lastDirs.Duplicates,
+				"unsupported": toAnySlice(d.lastDirs.Unsupported),
+				"errors":      toAnySlice(d.lastDirs.Errors),
+				"lastError":   d.dirsErr,
+			}
+		}
+		return out, nil
 	case "sync_now":
 		go d.runOnce(context.Background())
 		return map[string]interface{}{"triggered": true}, nil
