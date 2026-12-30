@@ -338,12 +338,12 @@ func decodeTile(b []byte) (*Tile, error) {
 	if a, b, c := r.u8(), r.u8(), r.u8(); a|b|c != 0 {
 		return nil, errors.New("unknown section before the labels")
 	}
-	for k := r.varint(); k > 0 && r.err == nil; k-- {
+	for k := r.u8(); k > 0 && r.err == nil; k-- {
 		tx := Text{At: r.point()}
 		r.skip(1)
 		tx.ID = int64(r.u64())
 		r.skip(6)
-		s := make([]uint16, r.varint()/2)
+		s := make([]uint16, r.u8()/2)
 		for i := range s {
 			s[i] = r.u16()
 		}
