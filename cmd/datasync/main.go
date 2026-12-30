@@ -56,7 +56,7 @@ func run() error {
 	overtureFile := flag.String("overture", "", "load an Overture places NDJSON export (see `make ingest-overture`) into the gazetteer, then exit")
 	interval := flag.Duration("interval", 24*time.Hour, "sync interval; 0 = run once and exit")
 	var chartDirs []string
-	flag.Func("chart-dir", "directory to search for more S-57 charts to load after each NOAA pass; repeat for several", func(v string) error {
+	flag.Func("chart-dir", "directory to search for more charts to load after each NOAA pass; repeat for several", func(v string) error {
 		chartDirs = append(chartDirs, v)
 		return nil
 	})

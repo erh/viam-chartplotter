@@ -759,8 +759,12 @@ are skipped, so re-runs are cheap. Run on one machine in a fleet.
 ### Your own charts (`chart_dirs`)
 
 After every NOAA pass, each directory in `chart_dirs` is searched, including its
-subdirectories, for S-57 charts: `.000` files plus the numbered updates (`.001`,
-…) beside them. They are loaded into the same `noaa` collection.
+subdirectories, for charts, which are loaded into the same `noaa` collection:
+
+- S-57: `.000` files plus the numbered updates (`.001`, …) beside them.
+- MapMedia vector charts: `.dbv` files. Only the most detailed level is used, and
+  the auto-router ignores them, because their depth areas say no more than "shelf"
+  or "deep". See [how the format works](mapdata/dbv/README.md).
 
 ```json
 "attributes": {
@@ -773,12 +777,12 @@ subdirectories, for S-57 charts: `.000` files plus the numbered updates (`.001`,
   copy, and NOAA wins over a local chart of the same scale.
 - **Otherwise the more detailed chart wins**, by compilation scale. A local
   1:50,000 chart is drawn over a NOAA 1:1,200,000 overview, for example. The
-  auto-router ranks depths the same way, so it will route on local charts.
+  auto-router ranks depths the same way, so it will route on local S-57 charts.
 - If two directories hold the same chart, the directory listed first is used.
 - Unchanged files are skipped. Deleting a file does not remove its chart from the
   database, so an unplugged disk can't blank the map.
 - `min_scale` and `max_scale` don't apply to these files.
-- Other formats (`.dbv`, `.kap`, `.mbtiles`, encrypted S-63, …) can't be read.
+- Other formats (`.kap`, `.mbtiles`, encrypted S-63, …) can't be read.
   `{"command": "status"}` lists the ones it recognises, and any errors, under
   `chartDirs`.
 

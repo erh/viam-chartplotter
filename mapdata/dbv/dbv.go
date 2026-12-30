@@ -1,7 +1,7 @@
 // Package dbv reads MapMedia ".dbv" vector charts.
 //
 // A .dbv is a SQLite database holding a pyramid of pre-cut vector tiles. The
-// format has no public description; doc.md records what was worked out from a
+// format has no public description; README.md records what was worked out from a
 // real file, and this package is the executable version of it.
 package dbv
 
@@ -246,7 +246,7 @@ func inflate(blob []byte) ([]byte, error) {
 	return raw, nil
 }
 
-// decodeTile reads one tile. See doc.md for the layout.
+// decodeTile reads one tile. See README.md for the layout.
 func decodeTile(b []byte) (*Tile, error) {
 	r := &reader{b: b}
 	t := &Tile{}

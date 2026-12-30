@@ -53,7 +53,7 @@ type DataSyncConfig struct {
 	Parallel int `json:"parallel,omitempty"`  // concurrent cell downloads (default 4)
 
 	// ChartDirs are directories on this machine to search, recursively and after
-	// each NOAA pass, for more S-57 charts to load. NOAA's own cells take
+	// each NOAA pass, for more charts to load. NOAA's own cells take
 	// precedence, and otherwise the more detailed chart wins. See
 	// noaa.IngestDirs.
 	ChartDirs []string `json:"chart_dirs,omitempty"`
