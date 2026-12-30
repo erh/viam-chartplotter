@@ -167,6 +167,7 @@ func TestDBVTileDocs(t *testing.T) {
 	test.That(t, len(depare), test.ShouldEqual, 2)
 	test.That(t, depare[0].Attributes["DRVAL1"], test.ShouldEqual, 250.0)
 	test.That(t, depare[1].Attributes["DRVAL1"], test.ShouldEqual, 0.0) // the shelf has shoals
+	test.That(t, depare[1].Attributes["DRVAL2"], test.ShouldBeNil)
 	test.That(t, len(byClass["LNDARE"]), test.ShouldEqual, 1)
 	test.That(t, byClass["DEPCNT"][0].Kind, test.ShouldEqual, "line")
 	test.That(t, len(byClass["LIGHTS"]), test.ShouldEqual, 1) // drawn twice in the file

@@ -1,6 +1,9 @@
 package dbv
 
-import "math"
+import (
+	"math"
+	"sort"
+)
 
 // wgs84E is the eccentricity of the WGS84 ellipsoid. Tiles are cut on the
 // ellipsoidal World Mercator grid (EPSG:3395). Reading them as the web's
@@ -31,6 +34,22 @@ func Scale(level int) int {
 // point differs from the first.
 type Polygon [][]Point
 
+// Triangles lists an area's triangles, all counter-clockwise.
+func (a Area) Triangles() [][3]Point {
+	var out [][3]Point
+	for _, s := range a.Strips {
+		for i := 0; i+2 < len(s); i++ {
+			switch p, q, r := s[i], s[i+1], s[i+2]; {
+			case cross(p, q, r) > 0:
+				out = append(out, [3]Point{p, q, r})
+			case cross(p, q, r) < 0:
+				out = append(out, [3]Point{p, r, q})
+			} // strips are joined with zero-area triangles; skip those
+		}
+	}
+	return out
+}
+
 // Polygons joins an area's triangle strips back into outlines. Edges shared by
 // two triangles cancel, which leaves the boundary.
 func (a Area) Polygons() []Polygon {
@@ -48,19 +67,10 @@ func (a Area) Polygons() []Polygon {
 		}
 		count[e]++
 	}
-	for _, s := range a.Strips {
-		for i := 0; i+2 < len(s); i++ {
-			p, q, r := s[i], s[i+1], s[i+2]
-			switch c := cross(p, q, r); {
-			case c == 0:
-				continue // strips are joined with zero-area triangles
-			case c < 0:
-				q, r = r, q
-			}
-			add(p, q)
-			add(q, r)
-			add(r, p)
-		}
+	for _, t := range a.Triangles() {
+		add(t[0], t[1])
+		add(t[1], t[2])
+		add(t[2], t[0])
 	}
 
 	next := map[Point][]Point{}
@@ -124,6 +134,64 @@ func (a Area) Polygons() []Polygon {
 		}
 	}
 	return polys
+}
+
+// SelfCrosses reports whether any two sides of the polygon meet other than at a
+// shared corner. Rounding corners to the tile grid makes some slivers overlap, and
+// the outline of overlapping triangles crosses itself.
+func (p Polygon) SelfCrosses() bool {
+	type side struct{ a, b Point }
+	var sides []side
+	for _, ring := range p {
+		for i, a := range ring {
+			b := ring[(i+1)%len(ring)]
+			if a.X > b.X {
+				a, b = b, a
+			}
+			sides = append(sides, side{a, b})
+		}
+	}
+	sort.Slice(sides, func(i, j int) bool { return sides[i].a.X < sides[j].a.X })
+	for i, s := range sides {
+		for _, t := range sides[i+1:] {
+			if t.a.X > s.b.X {
+				break
+			}
+			if min(s.a.Y, s.b.Y) > max(t.a.Y, t.b.Y) || min(t.a.Y, t.b.Y) > max(s.a.Y, s.b.Y) {
+				continue
+			}
+			c1, c2 := sign(cross(s.a, s.b, t.a)), sign(cross(s.a, s.b, t.b))
+			c3, c4 := sign(cross(t.a, t.b, s.a)), sign(cross(t.a, t.b, s.b))
+			if c1*c2 > 0 || c3*c4 > 0 {
+				continue // one lies wholly to one side of the other
+			}
+			if c1 == 0 && c2 == 0 {
+				// In line: only a problem if they overlap by more than a corner.
+				if s.a.X == s.b.X {
+					if min(max(s.a.Y, s.b.Y), max(t.a.Y, t.b.Y)) > max(min(s.a.Y, s.b.Y), min(t.a.Y, t.b.Y)) {
+						return true
+					}
+				} else if min(s.b.X, t.b.X) > max(s.a.X, t.a.X) {
+					return true
+				}
+				continue
+			}
+			if s.a != t.a && s.a != t.b && s.b != t.a && s.b != t.b {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func sign(v int64) int {
+	switch {
+	case v > 0:
+		return 1
+	case v < 0:
+		return -1
+	}
+	return 0
 }
 
 func cross(a, b, c Point) int64 {

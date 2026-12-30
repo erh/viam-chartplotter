@@ -94,3 +94,14 @@ func TestOpenRejectsOtherFiles(t *testing.T) {
 	_, err = dbv.Open(filepath.Join(t.TempDir(), "missing.dbv"))
 	test.That(t, err, test.ShouldNotBeNil)
 }
+
+func TestSelfCrosses(t *testing.T) {
+	sq := []dbv.Point{{X: 0, Y: 0}, {X: 10, Y: 0}, {X: 10, Y: 10}, {X: 0, Y: 10}}
+	hole := []dbv.Point{{X: 2, Y: 2}, {X: 2, Y: 4}, {X: 4, Y: 4}}
+	test.That(t, dbv.Polygon{sq}.SelfCrosses(), test.ShouldBeFalse)
+	test.That(t, dbv.Polygon{sq, hole}.SelfCrosses(), test.ShouldBeFalse)
+	test.That(t, dbv.Polygon{sq, {{X: 5, Y: 5}, {X: 5, Y: 8}, {X: 15, Y: 6}}}.SelfCrosses(), test.ShouldBeTrue)
+	test.That(t, dbv.Polygon{{sq[0], sq[2], sq[1], sq[3]}}.SelfCrosses(), test.ShouldBeTrue) // bow tie
+	// A corner touching the middle of another side.
+	test.That(t, dbv.Polygon{sq, {{X: 5, Y: 0}, {X: 4, Y: 3}, {X: 6, Y: 3}}}.SelfCrosses(), test.ShouldBeTrue)
+}

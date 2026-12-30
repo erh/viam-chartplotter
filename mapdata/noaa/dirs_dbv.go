@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"go.mongodb.org/mongo-driver/mongo"
@@ -23,13 +24,9 @@ func IsTiledCell(cell string) bool { return strings.HasPrefix(cell, TiledCellPre
 // that are already loaded read again.
 const dbvParserVersion = 1
 
-// dbvDeepMetres is the least depth of a "deep" .dbv area, and dbvShelfMetres the
-// greatest of a "shelf" one. The file shades areas in only these broad steps.
-// Shoal soundings are common on the shelf, so its least depth is taken as zero.
-const (
-	dbvDeepMetres  = 250.0
-	dbvShelfMetres = 250.0
-)
+// dbvDeepMetres is the least depth of a "deep" .dbv area. The file only separates
+// deep water from the shelf.
+const dbvDeepMetres = 250.0
 
 // dbvSkipClasses are left out: chart metadata, and built-up areas and airports,
 // which the OSM layer already shows in far more detail.
@@ -156,7 +153,19 @@ func dbvTileDocs(cell string, t *dbv.Tile, objects map[int64]dbv.Object) []Featu
 			}
 			attrs = dbvDepthAttrs(o.Attrs, *a.Depth)
 		}
-		for _, poly := range a.Polygons() {
+		polys := a.Polygons()
+		if slices.ContainsFunc(polys, dbv.Polygon.SelfCrosses) {
+			// MongoDB refuses such an outline, so keep the triangles instead.
+			bbox := emptyBBox()
+			var tris [][][][]float64
+			for _, tri := range a.Triangles() {
+				ring := dbvCoords(t, tri[:], &bbox)
+				tris = append(tris, [][][]float64{append(ring, ring[0])})
+			}
+			add(a.ID, o.Class, attrs, "polygon", "MultiPolygon", tris, bbox)
+			continue
+		}
+		for _, poly := range polys {
 			bbox := emptyBBox()
 			rings := make([][][]float64, 0, len(poly))
 			for _, r := range poly {
@@ -204,7 +213,9 @@ func dbvTileDocs(cell string, t *dbv.Tile, objects map[int64]dbv.Object) []Featu
 
 // dbvDepthAttrs gives a depth area its range. The file has no depths on its depth
 // areas, only a shading code whose first byte is 50 on the shelf and 250 or more
-// beyond it.
+// beyond it. Shoal soundings are common on the shelf, so its least depth is taken
+// as zero, and it gets no greatest depth: the renderer shades overview zooms by the
+// middle of the range, which would paint the banks as open water.
 func dbvDepthAttrs(attrs map[string]any, code [2]byte) map[string]any {
 	out := make(map[string]any, len(attrs)+2)
 	for k, v := range attrs {
@@ -213,7 +224,7 @@ func dbvDepthAttrs(attrs map[string]any, code [2]byte) map[string]any {
 	if code[0] >= 250 {
 		out["DRVAL1"] = dbvDeepMetres
 	} else {
-		out["DRVAL1"], out["DRVAL2"] = 0.0, dbvShelfMetres
+		out["DRVAL1"] = 0.0
 	}
 	return out
 }
