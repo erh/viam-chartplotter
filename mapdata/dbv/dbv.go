@@ -271,9 +271,11 @@ func decodeTile(b []byte) (*Tile, error) {
 				a := Area{ID: int64(r.u64())}
 				prev := -1
 				for k := int(r.u16()); k > 0 && r.err == nil; k-- {
-					// Offsets count single values, so they are twice the point index.
+					// Offsets count single values, so they are twice the point
+					// index. A few tiles that are all ice have them one too high,
+					// which the halving absorbs.
 					off := int(r.u16())
-					if off%2 != 0 || off/2 > len(pool) || off/2 < prev {
+					if off/2 > len(pool) || off/2 < prev {
 						return nil, errors.New("bad strip offset")
 					}
 					if prev >= 0 {
