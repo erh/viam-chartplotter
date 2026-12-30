@@ -297,6 +297,10 @@
         .catch(() => {})
         .finally(() => { isobarLoading = false; });
     }
+    // Also re-run when a handle arrives, so a layer that was already on
+    // (or off) when its setup finished is told so.
+    windHandle?.setActive(windOn);
+    waveHandle?.setActive(waveOn);
     prevWindOn = windOn;
     prevWaveOn = waveOn;
     prevIsobarOn = isobarOn;
