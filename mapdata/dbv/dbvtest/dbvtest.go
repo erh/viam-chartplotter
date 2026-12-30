@@ -91,7 +91,8 @@ func Write(path string, row, col int) error {
 		`CREATE TABLE MX_RCL (r bigint, c bigint, l tinyint, Datablob blob, PRIMARY KEY (r,c,l))`,
 		`CREATE TABLE S57_OBJECTS (OBJ_ID bigint, CHART_FID int, FEATURE Image, PRIMARY KEY (OBJ_ID,CHART_FID))`,
 		`CREATE TABLE BRUT_S52_FIELDS (OBJ_CLASS varchar COLLATE NOCASE, COLUMN_NAME varchar COLLATE NOCASE, TYPE varchar)`,
-		`INSERT INTO BRUT_S52_FIELDS VALUES ('DEPCNT','VALDCO','System.Double'), ('DEPCNT','OBJL','System.Int32'),
+		`INSERT INTO BRUT_S52_FIELDS VALUES ('DEPARE','DRVAL1','System.Double'), ('DEPARE','DRVAL2','System.Double'),
+			('DEPCNT','VALDCO','System.Double'), ('DEPCNT','OBJL','System.Int32'),
 			('WRECKS','OBJNAM','System.String'), ('WRECKS','CATWRK','System.Int32'), ('WRECKS','VALSOU','System.Double')`,
 	} {
 		if _, err := db.Exec(q); err != nil {
@@ -121,7 +122,9 @@ func Write(path string, row, col int) error {
 		present uint64
 		attrs   func(*buf)
 	}{
-		DeepID: {class: "DEPARE"}, ShelfID: {class: "DEPARE"}, LandID: {class: "LNDARE"},
+		DeepID:  {"DEPARE", 0b11, func(b *buf) { b.le(math.Float64bits(200), math.Float64bits(500)) }},
+		ShelfID: {"DEPARE", 0b11, func(b *buf) { b.le(math.Float64bits(0), math.Float64bits(200)) }},
+		LandID:  {class: "LNDARE"},
 		LightID: {class: "LIGHTS"}, TownID: {class: "BUAARE"},
 		ContourID: {"DEPCNT", 0b11, func(b *buf) { b.le(int32(43), math.Float64bits(200)) }},
 		WreckID:   {"WRECKS", 0b11, func(b *buf) { b.le(int32(2)).str("Sapona") }},

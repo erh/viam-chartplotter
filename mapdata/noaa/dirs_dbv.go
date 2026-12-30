@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -23,10 +24,6 @@ func IsTiledCell(cell string) bool { return strings.HasPrefix(cell, TiledCellPre
 // dbvParserVersion is part of a .dbv chart's fingerprint. Bump it to have files
 // that are already loaded read again.
 const dbvParserVersion = 1
-
-// dbvDeepMetres is the least depth of a "deep" .dbv area. The file only separates
-// deep water from the shelf.
-const dbvDeepMetres = 250.0
 
 // dbvSkipClasses are left out: chart metadata, and built-up areas and airports,
 // which the OSM layer already shows in far more detail.
@@ -148,10 +145,17 @@ func dbvTileDocs(cell string, t *dbv.Tile, objects map[int64]dbv.Object) []Featu
 		}
 		attrs := o.Attrs
 		if o.Class == "DEPARE" {
-			if a.Depth == nil {
-				continue // drawn again as a depth area, or ice with no depth
+			least, ok := o.Attrs["DRVAL1"]
+			if !ok {
+				continue // no depth given
 			}
-			attrs = dbvDepthAttrs(o.Attrs, *a.Depth)
+			if least == 0.0 {
+				// The whole continental shelf is one 0-200 m area. Overview zooms
+				// are shaded by the middle of the range, which would paint shoal
+				// banks as open water, so leave the greatest depth out.
+				attrs = maps.Clone(o.Attrs)
+				delete(attrs, "DRVAL2")
+			}
 		}
 		polys := a.Polygons()
 		if slices.ContainsFunc(polys, dbv.Polygon.SelfCrosses) {
@@ -209,24 +213,6 @@ func dbvTileDocs(cell string, t *dbv.Tile, objects map[int64]dbv.Object) []Featu
 		add(0, "SOUNDG", map[string]any{"DEPTHS": depths}, "point", "MultiPoint", dbvCoords(t, at, &bbox), bbox)
 	}
 	return docs
-}
-
-// dbvDepthAttrs gives a depth area its range. The file has no depths on its depth
-// areas, only a shading code whose first byte is 50 on the shelf and 250 or more
-// beyond it. Shoal soundings are common on the shelf, so its least depth is taken
-// as zero, and it gets no greatest depth: the renderer shades overview zooms by the
-// middle of the range, which would paint the banks as open water.
-func dbvDepthAttrs(attrs map[string]any, code [2]byte) map[string]any {
-	out := make(map[string]any, len(attrs)+2)
-	for k, v := range attrs {
-		out[k] = v
-	}
-	if code[0] >= 250 {
-		out["DRVAL1"] = dbvDeepMetres
-	} else {
-		out["DRVAL1"] = 0.0
-	}
-	return out
 }
 
 func emptyBBox() [4]float64 { return [4]float64{180, 90, -180, -90} }

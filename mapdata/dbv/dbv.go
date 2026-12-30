@@ -153,9 +153,6 @@ type Point struct{ X, Y uint16 }
 type Area struct {
 	ID     int64
 	Strips [][]Point
-	// Depth is the shading code of a depth area, nil for other areas. See
-	// DepthShelf and DepthDeep.
-	Depth *[2]byte
 }
 
 // Line is one polyline of an object.
@@ -264,9 +261,8 @@ func decodeTile(b []byte) (*Tile, error) {
 
 	// Three groups of areas, differing in the style that follows each group:
 	// pattern fills, plain fills, and depth areas.
-	for sec := 0; sec < 3; sec++ {
+	for _, style := range []int{6, 6, 7} {
 		for g := int(r.u16()); g > 0 && r.err == nil; g-- {
-			first := len(t.Areas)
 			for o := int(r.u16()); o > 0 && r.err == nil; o-- {
 				a := Area{ID: int64(r.u64())}
 				prev := -1
@@ -285,15 +281,7 @@ func decodeTile(b []byte) (*Tile, error) {
 				}
 				t.Areas = append(t.Areas, a)
 			}
-			if sec < 2 {
-				r.skip(6)
-				continue
-			}
-			r.skip(5)
-			code := [2]byte{r.u8(), r.u8()}
-			for i := first; i < len(t.Areas); i++ {
-				t.Areas[i].Depth = &code
-			}
+			r.skip(style)
 		}
 	}
 

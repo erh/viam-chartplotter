@@ -763,8 +763,8 @@ subdirectories, for charts, which are loaded into the same `noaa` collection:
 
 - S-57: `.000` files plus the numbered updates (`.001`, …) beside them.
 - MapMedia vector charts: `.dbv` files. Only the most detailed level is used, and
-  the auto-router ignores them, because their depth areas say no more than "shelf"
-  or "deep". See [how the format works](mapdata/dbv/README.md).
+  the auto-router ignores them: the one real file seen so far is a world overview
+  whose shallowest depth area is 0–200 m. See [how the format works](mapdata/dbv/README.md).
 
 ```json
 "attributes": {

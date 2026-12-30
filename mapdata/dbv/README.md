@@ -80,11 +80,11 @@ and attributes are the standard S-57 ones, so any S-57 reference explains them.
 
 - **Soundings have no object.** A depth number whose id isn't in `S57_OBJECTS` is a
   sounding. Otherwise it is the printed label of that contour or obstruction.
-- **Depth areas don't say how deep they are.** There are only shading codes, in the
-  last two style bytes. Compared with the soundings, a first byte of 50 is the
-  continental shelf, from the shore down to 250 m and sometimes far more. 250 and 255
-  are deep water. Banks of 5 m sit inside a "50" area, so never read it as "at least
-  50 m".
+- **Take depths from the object, not the style.** The last two style bytes of a depth
+  area look like a depth range but aren't one: banks of 5 m sit inside areas marked
+  50. The real range is in the object's `DRVAL1` and `DRVAL2`.
+- **The shelf is one depth area, 0 to 200 m.** Nothing in this file separates a 2 m
+  bank from 150 m of water except the soundings.
 - **Areas are triangles, cut at tile edges.** To get an outline back, drop every edge
   that two triangles share. [`geom.go`](geom.go) does that. Don't draw the result's
   edge, or you draw the tile grid.

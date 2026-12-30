@@ -45,9 +45,8 @@ func TestReadChart(t *testing.T) {
 	tl := tiles[0]
 	test.That(t, []int{tl.Level, tl.Row, tl.Col}, test.ShouldResemble, []int{8, 145, 73})
 	test.That(t, len(tl.Areas), test.ShouldEqual, 3)
-	test.That(t, tl.Areas[0].Depth, test.ShouldBeNil)
-	test.That(t, *tl.Areas[1].Depth, test.ShouldResemble, [2]byte{0xfa, 0xff})
-	test.That(t, *tl.Areas[2].Depth, test.ShouldResemble, [2]byte{0x32, 0xfa})
+	test.That(t, tl.Areas[2].ID, test.ShouldEqual, dbvtest.ShelfID)
+	test.That(t, objects[dbvtest.ShelfID].Attrs, test.ShouldResemble, map[string]any{"DRVAL1": 0.0, "DRVAL2": 200.0})
 	test.That(t, tl.Lines, test.ShouldResemble,
 		[]dbv.Line{{ID: dbvtest.ContourID, Points: []dbv.Point{{X: 32768}, {X: 32768, Y: 65535}}}})
 	test.That(t, len(tl.Marks), test.ShouldEqual, 3)

@@ -416,7 +416,7 @@ func (r *ENCRenderer) queryFeaturesClasses(ctx context.Context, minLon, minLat, 
 	out := make([]*mongoFeature, 0, len(docs))
 	for _, d := range docs {
 		// World overview charts cut into tiles are too rough to route on: their
-		// depth areas only say "shelf" or "deep".
+		// shallowest depth area is 0-200 m.
 		if noaa.IsTiledCell(d.Cell) {
 			continue
 		}
