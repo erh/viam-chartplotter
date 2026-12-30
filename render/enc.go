@@ -415,6 +415,11 @@ func (r *ENCRenderer) queryFeaturesClasses(ctx context.Context, minLon, minLat, 
 	}
 	out := make([]*mongoFeature, 0, len(docs))
 	for _, d := range docs {
+		// World overview charts cut into tiles are too rough to route on: their
+		// depth areas only say "shelf" or "deep".
+		if noaa.IsTiledCell(d.Cell) {
+			continue
+		}
 		if mf, ok := featureFromDoc(d); ok {
 			out = append(out, mf)
 		}
@@ -1623,6 +1628,11 @@ func (r *ENCRenderer) drawENCTile(features []*mongoFeature, z, x, y int, opts Re
 			continue
 		}
 		if transparentLand && isLandClass(f.class) {
+			continue
+		}
+		// A pre-cut chart's polygons end at its tile edges, so an outline would
+		// draw the tile grid. Its real boundaries are separate line features.
+		if f.geom.Type == s57.GeometryTypePolygon && noaa.IsTiledCell(f.cell) {
 			continue
 		}
 		// Harbour magenta limits (fairways, anchorages, restricted areas) are

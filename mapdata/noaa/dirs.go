@@ -32,7 +32,7 @@ func IsLocalCell(cell string) bool { return strings.HasPrefix(cell, LocalCellPre
 // unsupportedChartExts are chart formats people are likely to drop in a chart
 // directory that this pipeline can't read. They are reported, not ignored.
 var unsupportedChartExts = map[string]bool{
-	".dbv": true, ".kap": true, ".bsb": true, ".mbtiles": true, ".oesenc": true,
+	".kap": true, ".bsb": true, ".mbtiles": true, ".oesenc": true,
 	".oesu": true, ".senc": true, ".cm93": true, ".geotiff": true, ".gpkg": true,
 }
 
@@ -46,8 +46,8 @@ type DirStats struct {
 	Errors      []string // directories and files that failed
 }
 
-// IngestDirs loads the S-57 cells (.000 plus any .001+ updates beside them)
-// found under dirs into the noaa collection, stored under LocalCellPrefix.
+// IngestDirs loads the S-57 cells (.000 plus any .001+ updates beside them) and
+// MapMedia vector charts (.dbv) found under dirs into the noaa collection, stored under LocalCellPrefix.
 //
 // NOAA takes precedence: a cell NOAA itself publishes is not loaded, and any
 // earlier local copy of it is removed. Everything else sits beside the NOAA data
@@ -81,11 +81,11 @@ func IngestDirs(ctx context.Context, coll, low *mongo.Collection, dirs []string,
 			fail("%s: %v", dir, err)
 		}
 		for _, p := range unsupported {
-			logf("chart dirs: %s is not an S-57 chart (.000) and can't be loaded", p)
+			logf("chart dirs: %s is not a supported chart (.000 or .dbv) and can't be loaded", p)
 		}
 		stats.Unsupported = append(stats.Unsupported, unsupported...)
 		if err == nil && len(cells) == 0 {
-			logf("chart dirs: no S-57 .000 files under %s", dir)
+			logf("chart dirs: no .000 or .dbv charts under %s", dir)
 		}
 
 		for _, path := range cells {
@@ -93,6 +93,10 @@ func IngestDirs(ctx context.Context, coll, low *mongo.Collection, dirs []string,
 				return stats, ctx.Err()
 			}
 			name := strings.ToUpper(CellNameFromPath(path))
+			ingest, tiled := ingestLocalCell, strings.EqualFold(filepath.Ext(path), ".dbv")
+			if tiled {
+				ingest = ingestLocalDBV
+			}
 			if first, dup := seen[name]; dup {
 				if first != path {
 					stats.Duplicates++
@@ -106,7 +110,7 @@ func IngestDirs(ctx context.Context, coll, low *mongo.Collection, dirs []string,
 			if err != nil {
 				return stats, fmt.Errorf("look up %s: %w", name, err)
 			}
-			if published {
+			if published && !tiled {
 				stats.NOAAWins++
 				if err := removeCell(ctx, coll, low, LocalCellPrefix+name); err != nil {
 					return stats, err
@@ -114,7 +118,7 @@ func IngestDirs(ctx context.Context, coll, low *mongo.Collection, dirs []string,
 				continue
 			}
 
-			cs, unchanged, err := ingestLocalCell(ctx, coll, low, name, path)
+			cs, unchanged, err := ingest(ctx, coll, low, name, path)
 			if err != nil {
 				if ctx.Err() != nil {
 					return stats, ctx.Err()
@@ -138,7 +142,7 @@ func IngestDirs(ctx context.Context, coll, low *mongo.Collection, dirs []string,
 	return stats, nil
 }
 
-// findChartFiles walks dir for S-57 base cells, and separately lists chart files
+// findChartFiles walks dir for charts this can load, and separately lists chart files
 // in formats this can't read. Results are sorted, so passes are repeatable. An
 // unreadable subdirectory is reported in err without hiding what was found.
 func findChartFiles(dir string) (cells, unsupported []string, err error) {
@@ -166,7 +170,7 @@ func findChartFiles(dir string) (cells, unsupported []string, err error) {
 			return nil
 		}
 		switch ext := strings.ToLower(filepath.Ext(d.Name())); {
-		case ext == ".000":
+		case ext == ".000", ext == ".dbv":
 			cells = append(cells, path)
 		case unsupportedChartExts[ext]:
 			unsupported = append(unsupported, path)
@@ -194,7 +198,7 @@ func fileFingerprint(path string) (string, error) {
 	fmt.Fprintf(h, "v%d\n", ParserVersion)
 	for _, e := range entries { // ReadDir sorts by name
 		ext := filepath.Ext(e.Name())
-		if e.IsDir() || !isUpdateExt(ext) || strings.TrimSuffix(e.Name(), ext) != base {
+		if e.IsDir() || (!isUpdateExt(ext) && e.Name() != filepath.Base(path)) || strings.TrimSuffix(e.Name(), ext) != base {
 			continue
 		}
 		info, err := os.Stat(filepath.Join(filepath.Dir(path), e.Name()))
@@ -262,11 +266,28 @@ func ingestLocalCell(ctx context.Context, coll, low *mongo.Collection, name, pat
 // collection, with the same membership and geometry rules as the
 // `mapsync backfill-noaa-lowzoom` that builds it.
 func upsertLowZoom(ctx context.Context, low *mongo.Collection, cell string, docs []FeatureDoc) error {
-	var full, thin []FeatureDoc
+	full := lowZoomDocs(docs)
+	if err := upsertLowZoomDocs(ctx, low, cell, full); err != nil {
+		return err
+	}
+	_, err := PruneCellDocs(ctx, low, cell, full)
+	return err
+}
+
+// lowZoomDocs returns the docs that belong in the low-zoom collection.
+func lowZoomDocs(docs []FeatureDoc) []FeatureDoc {
+	var out []FeatureDoc
 	for _, d := range docs {
-		if d.UsageBand > LowZoomMaxBand || (d.MinZoom > LowZoomMaxZoom && d.ObjectClass != "DEPCNT") {
-			continue
+		if d.UsageBand <= LowZoomMaxBand && (d.MinZoom <= LowZoomMaxZoom || d.ObjectClass == "DEPCNT") {
+			out = append(out, d)
 		}
+	}
+	return out
+}
+
+func upsertLowZoomDocs(ctx context.Context, low *mongo.Collection, cell string, docs []FeatureDoc) error {
+	var full, thin []FeatureDoc
+	for _, d := range lowZoomDocs(docs) {
 		t := d
 		if d.GeomLow != nil {
 			t.Geometry = d.GeomLow
@@ -274,9 +295,11 @@ func upsertLowZoom(ctx context.Context, low *mongo.Collection, cell string, docs
 		d.GeomLow, t.GeomLow = nil, nil
 		full, thin = append(full, d), append(thin, t)
 	}
-	if _, writeErrs, err := UpsertDocs(ctx, low, thin, 0); err != nil {
+	_, writeErrs, err := UpsertDocs(ctx, low, thin, 0)
+	if err != nil {
 		return err
-	} else if writeErrs > 0 {
+	}
+	if writeErrs > 0 && !IsTiledCell(cell) { // tiled charts have no simplified copy
 		// Simplifying can make a valid polygon self-intersect. Those are stored
 		// at full resolution instead.
 		rejected, err := missingDocs(ctx, low, cell, full)
@@ -287,8 +310,7 @@ func upsertLowZoom(ctx context.Context, low *mongo.Collection, cell string, docs
 			return err
 		}
 	}
-	_, err := PruneCellDocs(ctx, low, cell, full)
-	return err
+	return nil
 }
 
 // missingDocs returns the docs of a cell that aren't in the collection.
