@@ -302,6 +302,14 @@ export async function setupWeatherLayer(
 
   installProjectionPatches(windLayer);
 
+  // ol-wind's onRemove calls renderer.wind.stop() unguarded, but `wind` only
+  // exists once the layer has drawn a frame. Switched on above its max zoom
+  // it never draws, so switching it off again threw out of the map's layer
+  // removal and left the layer unable to come back.
+  windLayer.onRemove = function () {
+    this.getRenderer?.()?.wind?.stop?.();
+  };
+
   // Common path used by both setForecastHour and setModel — re-fetches
   // the JSON for the requested (model, fh) pair and re-binds the
   // ol-wind layer's data. Returns an error string on failure so the
