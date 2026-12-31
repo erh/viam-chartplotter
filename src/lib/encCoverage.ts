@@ -30,8 +30,8 @@ export const US_ENC_COVERAGE: ReadonlyArray<readonly [number, number, number, nu
   // Islands
   [-161, 18, -154, 23], //       Hawaii
   [-67.95, 17.5, -65, 18.9], //  Puerto Rico, Culebra, Vieques
-  [-65.1, 18.2, -64.75, 18.42], // St Thomas / St John (Jost Van Dyke, BVI, is at 18.44 and east of -64.8)
-  [-65.3, 17.4, -64.3, 18.15], // St Croix (BVI starts at 18.3)
+  [-65.1, 18.2, -64.75, 18.37], // St Thomas / St John (chart tiles go transparent from about 18.38)
+  [-65.3, 17.4, -64.42, 18.15], // St Croix (the chart ends at about -64.42)
   [144, 13, 146.5, 21], //       Guam / CNMI
   [-171.2, -14.6, -168, -10.8], // American Samoa (independent Samoa is west of -171.4)
 ];

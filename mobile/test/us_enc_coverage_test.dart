@@ -16,7 +16,7 @@ void main() {
     expect(inUS(-87.0, 43.0, 9), isTrue); // Lake Michigan
     expect(inUS(-157.9, 21.3, 9), isTrue); // Oahu
     expect(inUS(-66.1, 18.5, 10), isTrue); // San Juan
-    expect(inUS(-64.93, 18.33, 12), isTrue); // Charlotte Amalie, St Thomas
+    expect(inUS(-64.93, 18.33, 13), isTrue); // Charlotte Amalie, St Thomas
     expect(inUS(-64.75, 17.75, 10), isTrue); // St Croix
     expect(inUS(-170.7, -14.3, 11), isTrue); // Pago Pago
   });
@@ -51,6 +51,9 @@ void main() {
 
   test('loads OSM for a tile straddling a coverage edge', () {
     expect(inUS(-126.0, 40.0, 5), isFalse);
+    // The chart itself stops here, short of the US limit.
+    expect(inUS(-64.93, 18.36, 12), isFalse); // north shore of St Thomas
+    expect(inUS(-64.35, 17.6, 12), isFalse); // southeast of St Croix
   });
 
   test('keeps the Aleutians on both sides of the dateline', () {
