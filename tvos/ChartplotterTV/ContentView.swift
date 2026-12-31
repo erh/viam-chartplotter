@@ -23,6 +23,7 @@ struct DiscoveryView: View {
     @State private var connecting = false
     @State private var autoConnectTask: Task<Void, Never>?
     @State private var probedSavedURL = false
+    @State private var manualError: String?
 
     var body: some View {
         VStack(spacing: 32) {
@@ -56,12 +57,17 @@ struct DiscoveryView: View {
                 }
             }
             HStack(spacing: 16) {
-                TextField("host:port (e.g. cm90-main1:8888)", text: $manualHost)
+                TextField("boat address (e.g. cm90-main1 or 10.1.2.3:8888)", text: $manualHost)
                     .frame(maxWidth: 700)
                 Button("Connect") { connectManual() }
-                    .disabled(manualHost.isEmpty)
+                    .disabled(manualHost.isEmpty || connecting)
             }
             .padding(.top, 24)
+            if let manualError {
+                Text(manualError)
+                    .font(.callout)
+                    .foregroundStyle(.orange)
+            }
             Button("Try the demo boat") { client.connectDemo() }
                 .disabled(connecting)
             Text("Not a substitute for official charts. Privacy policy: erh.github.io/viam-chartplotter/privacy.html")
@@ -119,8 +125,8 @@ struct DiscoveryView: View {
         probedSavedURL = true
         connecting = true
         Task {
-            if await ChartplotterClient.isReachable(url) {
-                client.connect(to: url)
+            if let found = await ChartplotterClient.findServer(at: url) {
+                client.connect(to: found)
             }
             connecting = false
         }
@@ -137,11 +143,25 @@ struct DiscoveryView: View {
         }
     }
 
+    /// Only connects once a chartplotter answers, so a wrong port or a typo
+    /// says so here instead of on an empty chart screen.
     private func connectManual() {
-        var s = manualHost
+        var s = manualHost.trimmingCharacters(in: .whitespaces)
         if !s.contains("://") { s = "http://" + s }
-        if let url = URL(string: s) {
-            client.connect(to: url)
+        guard let url = URL(string: s), url.host() != nil else {
+            manualError = "“\(manualHost)” isn't a valid address."
+            return
+        }
+        manualError = nil
+        connecting = true
+        autoConnectTask?.cancel()
+        Task {
+            if let found = await ChartplotterClient.findServer(at: url) {
+                client.connect(to: found)
+            } else {
+                manualError = "No chartplotter answered at \(manualHost)."
+            }
+            connecting = false
         }
     }
 }

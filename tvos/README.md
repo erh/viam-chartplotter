@@ -25,7 +25,9 @@ boat on the network, it connects by itself after a ~2 s grace period
 (long enough for a second boat to show up and turn it into a choice).
 A remembered boat that's offline shows a hint and waits — it never
 silently falls through to a different boat. Manual `host:port` entry
-is the fallback; manual choices are re-probed on launch rather than
+is the fallback: the app connects only once a chartplotter answers there,
+and also tries the same host on ports 8888 and 8880, so a missing or wrong
+port still finds it. Manual choices are re-probed on launch rather than
 blindly trusted. Menu (Esc in the simulator) opens the options
 dialog — Switch boat, display mode — which is also the only
 focus-reachable path to those actions, since the chart map consumes

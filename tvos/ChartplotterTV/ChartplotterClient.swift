@@ -19,6 +19,10 @@ private struct APIErrorBody: Decodable {
     let error: String
 }
 
+private struct ServiceName: Decodable {
+    let service: String
+}
+
 /// Polls the module's display API: /api/state every second, /api/anchor
 /// every 2nd tick, /api/route every 5th, /api/info on connect (and occasionally, so a config
 /// change on the machine shows up without restarting the app).
@@ -125,14 +129,44 @@ final class ChartplotterClient: ObservableObject {
     }
 
     /// One quick probe: is a chartplotter answering at this URL? Used for
-    /// remembered manual entries, which have no Bonjour name to watch for.
+    /// manual entries, which have no Bonjour name to watch for. Checks who
+    /// answered, not just that something did: other web servers run on the
+    /// same machines.
     nonisolated static func isReachable(_ url: URL) async -> Bool {
         var req = URLRequest(url: url.appendingPathComponent("api/info"))
         req.timeoutInterval = 3
-        guard let (_, resp) = try? await URLSession.shared.data(for: req),
-            (resp as? HTTPURLResponse)?.statusCode == 200
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+            (resp as? HTTPURLResponse)?.statusCode == 200,
+            let who = try? JSONDecoder().decode(ServiceName.self, from: data)
         else { return false }
-        return true
+        return who.service == "viam-chartplotter"
+    }
+
+    /// Ports boats run the chartplotter on; 8888 is the module's default.
+    private nonisolated static let usualPorts = [8888, 8880]
+
+    /// The chartplotter at a typed address: the address itself, else the
+    /// same host on one of the usual ports. Nil when none of them answers.
+    nonisolated static func findServer(at url: URL) async -> URL? {
+        var candidates = [url]
+        for port in usualPorts where port != url.port {
+            var c = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            c?.scheme = "http"
+            c?.port = port
+            c?.path = "/"
+            if let other = c?.url { candidates.append(other) }
+        }
+        // Probe together so a dead address costs one timeout, not three.
+        return await withTaskGroup(of: (Int, Bool).self) { group in
+            for (i, candidate) in candidates.enumerated() {
+                group.addTask { (i, await isReachable(candidate)) }
+            }
+            var best: Int?
+            for await (i, ok) in group where ok {
+                best = min(best ?? i, i)
+            }
+            return best.map { candidates[$0] }
+        }
     }
 
     func disconnect() {
