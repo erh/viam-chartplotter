@@ -47,7 +47,7 @@ const (
 	estDepthShoalSearchDeg = 0.007
 	estDepthShoalMaxDeg    = 0.1 // bigger ones are islands and banks, always seen
 	estDepthShoalZoom      = 12
-	estDepthShoalDM        = 10
+	estDepthShoalDM        = 3 // drying, or nearly
 )
 
 type estimatedDepth struct {
