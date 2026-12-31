@@ -42,6 +42,7 @@ ROCKS_MAX_M = 3.5   # deeper, dark bottom in a channel looks the same
 LAND, DEEP, NODATA = 253, 254, 255  # DEEP: the image shows no bottom
 SHORE, WET = 251, 252  # land on OpenStreetMap, and water there that looks like land
 DOCK_M = 30         # docks, boats and surf can look like land this far from the shore
+BOATS_M = 150       # and moored boats this far, but so can a rock that isn't mapped
 FILL_M = 60         # how far to carry a depth into water that looks like land
 BASIN_M = 80        # half the width of the biggest gap that closes a basin
 UNSEEN_M = 100      # NOAA's overview shows false land this near the shore, so say it's water
@@ -238,8 +239,9 @@ def disk(r):
 def fit_shore(code, tr, crs, shore):
     """Settle what is land by OpenStreetMap's shoreline. The image takes docks,
     boats and surf for land, so next to the shore and in basins its land is water,
-    as deep as the shallowest water by it. Land it sees farther out may be a rock
-    that isn't on the map, and stays. Water by the shore whose bottom can't be seen
+    as deep as the shallowest water by it. A little farther out it is moored boats or
+    a rock that isn't on the map, so it gets the shallowest colour and no depth. Land
+    it sees beyond that stays. Water by the shore whose bottom can't be seen
     is marked as water too."""
     px = tr[0]
     lon0, lat0 = transform(crs, "EPSG:4326", [tr[2], tr[2] + SIZE * px] * 2,
@@ -272,7 +274,7 @@ def fit_shore(code, tr, crs, shore):
     # Look a little past the nearest water, for the shallowest of what's there.
     low = minimum_filter(depth, 3)
     far, near = distance_transform_edt(depth == NODATA, return_indices=True)
-    out[fake] = WET
+    out[fake | ((code == LAND) & ~land & (to_solid <= BOATS_M))] = WET
     fill = fake & (far * px <= FILL_M)
     out[fill] = low[near[0][fill], near[1][fill]]
     # Dark bottom looks deep, and the image has small gaps.
