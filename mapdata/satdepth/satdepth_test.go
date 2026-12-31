@@ -174,6 +174,8 @@ func TestReportCheck(t *testing.T) {
 	test.That(t, r.Check(), test.ShouldNotBeNil)
 	r.Regions[0].NearSoundings[2] = Score{5, 8, 500, 1.5, 0.01}
 	test.That(t, r.Check(), test.ShouldNotBeNil)
+	r.Regions[0].MarginM = 1.2 // shallow on purpose
+	test.That(t, r.Check(), test.ShouldBeNil)
 }
 
 func TestChartedLines(t *testing.T) {

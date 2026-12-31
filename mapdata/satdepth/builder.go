@@ -117,6 +117,8 @@ const (
 	scoredToM         = 12
 	// Deeper than this, reading shallow is safe, so only too deep counts.
 	typicalToM = 8
+	// The least satdepth.py takes off, which the limits above allow for.
+	usualMarginM = 0.3
 )
 
 // Check returns an error if the build is too far off to draw.
@@ -126,9 +128,11 @@ func (r *Report) Check() error {
 	}
 	var problems []error
 	for _, region := range r.Regions {
+		// A bigger margin makes it read shallow on purpose.
+		extra := max(0, region.MarginM-usualMarginM)
 		check := func(where string, scores []Score, typical, tooDeep float64) {
 			for _, s := range scores {
-				if s.Points >= minScorePoints && s.ToM <= scoredToM && (s.TooDeep > tooDeep || (s.ToM <= typicalToM && s.TypicalErrorM > typical)) {
+				if s.Points >= minScorePoints && s.ToM <= scoredToM && (s.TooDeep > tooDeep || (s.ToM <= typicalToM && s.TypicalErrorM > typical+extra)) {
 					problems = append(problems, fmt.Errorf("%s: %s, at %g to %g m, typically off by %g m, and %.1f%% over 1 m too deep",
 						region.Name, where, s.FromM, s.ToM, s.TypicalErrorM, s.TooDeep*100))
 				}
