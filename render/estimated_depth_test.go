@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/beetlebugorg/s57/pkg/s57"
 	"go.viam.com/rdk/logging"
 	"go.viam.com/test"
 )
@@ -117,6 +118,30 @@ func TestEstimatedDepthSoundings(t *testing.T) {
 	})
 	test.That(t, covered(100, 60), test.ShouldBeTrue)
 	test.That(t, covered(100, 200), test.ShouldBeFalse)
+}
+
+func TestEstimatedDepthHidesOverviewCoast(t *testing.T) {
+	const z, x, y = 13, 2344, 3518
+	dir := t.TempDir()
+	writeEstimate(t, dir, "a", z, x, y, func(px, py int) uint8 { return estDepthLand }) // no depths on land
+	with, without := NewENCRenderer(logging.NewTestLogger(t)), NewENCRenderer(logging.NewTestLogger(t))
+	test.That(t, with.SetEstimatedDepthDir(dir), test.ShouldBeNil)
+	x0, y0, x1, y1 := tileBBoxMercator(tileXYZ{x: x, y: y, z: z})
+	minLon, minLat := mercToLonLat(x0, y0)
+	maxLon, maxLat := mercToLonLat(x1, y1)
+	coast := func(cell string, scale int) *mongoFeature {
+		f := square(cell, "COALNE", scale, minLon, minLat, maxLon, maxLat)
+		f.geom.Type = s57.GeometryTypeLineString
+		f.geom.Coordinates = [][]float64{{minLon, minLat}, {maxLon, maxLat}}
+		return f
+	}
+	drawn := func(r *ENCRenderer, f *mongoFeature) bool {
+		_, _, _, a := renderFills(t, r, z, x, y, RenderOptions{SafeDepthM: 2, overlayOnly: true}, f).At(128, 128).RGBA()
+		return a > 0
+	}
+	test.That(t, drawn(without, coast("US1", 1200000)), test.ShouldBeTrue)
+	test.That(t, drawn(with, coast("US1", 1200000)), test.ShouldBeFalse)
+	test.That(t, drawn(with, coast("US4", 80000)), test.ShouldBeTrue)
 }
 
 func TestEstimatedDepthOverzoom(t *testing.T) {

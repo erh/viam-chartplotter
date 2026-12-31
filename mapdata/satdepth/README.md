@@ -26,6 +26,10 @@ pip install numpy scipy scikit-learn rasterio pillow
     --transducer 1.52 --out satdepth
 ```
 
+Tiles the boats hardly visited borrow depths from finished tiles they overlap, so
+add neighbours to fill in a region. Those are less certain, and the accuracy
+table only counts real soundings.
+
 `build` prints how far off it is in 5 km squares it wasn't shown.
 
 Soundings are gzipped CSV with a header and these columns, already cleaned of

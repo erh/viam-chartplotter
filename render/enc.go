@@ -1639,7 +1639,11 @@ func (r *ENCRenderer) drawENCTile(features []*mongoFeature, z, x, y int, opts Re
 	// Depth contours (DEPCNT) also bypass the window: they're the depth signal
 	// at overview zoom and the coarse-cell ones the window would drop are
 	// exactly the ones we want to keep (see queryTileFeatures alwaysClasses).
+	hasEstimate := r.estimatedTile(z, x, y) != nil
 	for _, f := range features {
+		if hasEstimate && estimateReplacesCoast(f) {
+			continue
+		}
 		if skip(f.class) {
 			continue
 		}

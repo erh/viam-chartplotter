@@ -178,19 +178,29 @@ func (r *ENCRenderer) drawEstimatedSoundings(dc *gg.Context, z, x, y int, covere
 	for cy := step / 2; cy < 256; cy += step {
 		for cx := step / 2; cx < 256; cx += step {
 			// The shoalest depth around the label, so it never hides a bar.
-			shoalest := estDepthNoData
+			shoalest, land := estDepthNoData, false
 			for py := cy - half; py <= cy+half; py++ {
 				for px := cx - half; px <= cx+half; px++ {
-					shoalest = min(shoalest, int(g.Pix[py*g.Stride+px]))
+					v := int(g.Pix[py*g.Stride+px])
+					shoalest = min(shoalest, v)
+					land = land || v == estDepthLand
 				}
 			}
-			if shoalest > estDepthMaxDM || covered(float64(cx), float64(cy)) {
+			if land || shoalest > estDepthMaxDM || covered(float64(cx), float64(cy)) {
 				continue
 			}
 			ft := int(math.Floor(float64(shoalest) / 10 * feetPerMetre))
 			dc.DrawStringAnchored(fmt.Sprintf("~%d", ft), float64(cx), float64(cy), 0.5, 0.5)
 		}
 	}
+}
+
+// estimateReplacesCoast reports whether to leave out a feature's outline because
+// it is an overview chart's coast, which can be hundreds of metres from the one
+// the estimate paints. The overview's land fill still shows where there is no
+// estimate.
+func estimateReplacesCoast(f *mongoFeature) bool {
+	return !ownsDepth(f) && (isLandClass(f.class) || isCoastlineClass(f.class))
 }
 
 func (r *ENCRenderer) estimatedTile(z, x, y int) *image.Gray {
