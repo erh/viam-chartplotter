@@ -182,6 +182,7 @@ private struct ChartMapRepresentable: UIViewRepresentable {
 
     func updateUIView(_ map: MKMapView, context: Context) {
         let co = context.coordinator
+        map.isUserInteractionEnabled = isInteractive
         co.onUserPan = {
             Task { @MainActor in isPanning = true }
         }
@@ -223,7 +224,20 @@ private struct ChartMapRepresentable: UIViewRepresentable {
             co.size = size
             co.lastZoom = -1
         }
+        let zoomedByHand = co.zoomOffset != nil && co.zoomOffset != zoomOffset
+        co.zoomOffset = zoomOffset
+        if zoomedByHand {
+            // Straight away, without the damping meant for speed changes.
+            co.lastZoom = -1
+        }
         if isPanning {
+            if zoomedByHand {
+                // Around what they are looking at, not the boat.
+                let zoom = autoZoomLevel(sogKn: co.smoothedSog, offset: zoomOffset)
+                co.programmaticMove(map)
+                map.setRegion(
+                    region(center: map.centerCoordinate, zoom: zoom, size: size), animated: false)
+            }
             co.wasPanning = true
         } else {
             if co.wasPanning {
@@ -424,6 +438,7 @@ private struct ChartMapRepresentable: UIViewRepresentable {
         var anchorCircleKey = ""
         var heading: Double = 0
         var size = CGSize.zero
+        var zoomOffset: Double?
         var lastZoom: Double = -1
         var chartAdded = false
         var smoothedSog: Double = -1
