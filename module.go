@@ -144,7 +144,8 @@ func newServer(ctx context.Context, deps resource.Dependencies, config resource.
 	// chart — no boat marker, AIS, navigation, camera, or app panels. Exposed via
 	// /app-config; the frontend also auto-enters it when no host is resolvable.
 	chartOnly := config.Attributes.Bool("chart_only", false)
-	res, err := StartChartplotterServer(config.ResourceName(), dist, logger, port, cacheDir, cacheMaxBytes, draftFt, idealDepthFt, myBoatIcon, mongoURI, mongoDB, mongoColl, tileServerBaseURL, chartOnly, api)
+	res, err := StartChartplotterServer(config.ResourceName(), dist, logger, port, cacheDir, cacheMaxBytes, draftFt, idealDepthFt, myBoatIcon, mongoURI, mongoDB, mongoColl, tileServerBaseURL, chartOnly,
+		config.Attributes.String("estimated_depth_dir"), api)
 	if err != nil {
 		api.Close()
 		return nil, err
@@ -323,6 +324,7 @@ func StartChartplotterServer(
 	mongoColl string,
 	tileServerBaseURL string,
 	chartOnly bool,
+	estimatedDepthDir string,
 	api *DisplayAPI,
 ) (resource.Resource, error) {
 	// Stand up tracing before anything else so even the early-init
@@ -377,6 +379,12 @@ func StartChartplotterServer(
 	// encDir is now only the parent of the rendered-tile PNG cache.
 	encDir := filepath.Join(root, "noaa-enc")
 	encRenderer := render.NewENCRenderer(logger.Sublogger("encRender"))
+	if estimatedDepthDir != "" {
+		// Optional, so a missing or half-copied one doesn't take the charts down.
+		if err := encRenderer.SetEstimatedDepthDir(estimatedDepthDir); err != nil {
+			logger.Warnf("no estimated depth to show yet: %v", err)
+		}
+	}
 	encTileCache, err := render.NewENCTileCache(filepath.Join(encDir, "tiles"))
 	if err != nil {
 		return nil, err

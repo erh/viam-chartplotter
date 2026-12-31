@@ -75,7 +75,7 @@ func (h *ENCHandlers) prewarmLoop(ctx context.Context, bbox [4]float64, zooms []
 				z, x1-x0+1, y1-y0+1, x0, x1, y0, y1)
 		}
 		opts := BrowserMergedOptions(z, safeDepthM)
-		cacheKey := tileCacheKey(opts.Style, opts.SkipNavaids, opts.TransparentLand, opts.SkipClasses)
+		cacheKey := h.renderer.tileCacheKey(opts.Style, opts.SkipNavaids, opts.TransparentLand, opts.SkipClasses)
 		for y := y0; y <= y1; y++ {
 			for x := x0; x <= x1; x++ {
 				if _, ok := h.tileCache.Get(cacheKey, bucket, z, x, y); ok {

@@ -46,6 +46,12 @@
       "model": "erh:viam-chartplotter:weathersync",
       "description": "Decodes weather forecast GRIB into the shared MongoDB 'weather' collection on an interval, so render/tile servers serve weather from Mongo instead of every instance re-fetching GRIB.",
       "markdown_link": "README.md#weathersync"
+    },
+    {
+      "api": "rdk:component:generic",
+      "model": "erh:viam-chartplotter:depthsync",
+      "description": "Estimates shallow-water depth from Sentinel-2 images and your boats' own soundings, for the regions you choose, and rebuilds when there are new soundings. A chartplotter shows it with estimated_depth_dir. Not for navigation.",
+      "markdown_link": "README.md#depthsync"
     }
   ],
   "first_run": "",

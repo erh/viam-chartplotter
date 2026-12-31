@@ -42,7 +42,7 @@ func realMain() error {
 		port = n
 	}
 	ws, err := vc.StartChartplotterServer(generic.Named("foo"), fs, logger, port, "", 0, 6, 0, "",
-		mongoURI, "osm", "features", vc.ResolveTileServerBaseURL("", mongoURI), false, nil)
+		mongoURI, "osm", "features", vc.ResolveTileServerBaseURL("", mongoURI), false, os.Getenv("ESTIMATED_DEPTH_DIR"), nil)
 	if err != nil {
 		return err
 	}

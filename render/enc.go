@@ -60,6 +60,9 @@ type ENCRenderer struct {
 	osm    *osmtiler.OSMCollections
 	logger logging.Logger
 
+	// estDepth is the optional satellite depth estimate (estimated_depth.go).
+	estDepth estimatedDepthSource
+
 	// noMongoBlankCount counts blank OSM tiles served because no
 	// MongoDB collection is attached. Used to sample a warning at
 	// 1/20 so misconfigured deployments get noticed without spamming.
@@ -1574,6 +1577,9 @@ func (r *ENCRenderer) drawENCTile(features []*mongoFeature, z, x, y int, opts Re
 		return false
 	}
 
+	estimate := limitFarEstimate(r.estimatedTile(z, x, y), features, project)
+	measured := r.measuredTile(z, x, y)
+
 	// --- area pass: a single coarsest→finest pass (features are sorted that
 	// way) so the finest cell's polygon wins per pixel. This is what makes a
 	// fine-cell barrier-island LNDARE paint over a coarse-cell shallow DEPARE
@@ -1581,7 +1587,26 @@ func (r *ENCRenderer) drawENCTile(features []*mongoFeature, z, x, y int, opts Re
 	// LNDARE (blue water, not tan). Drawing all land then all water instead
 	// would let coarse water blue-out fine islands.
 	if !opts.overlayOnly {
+		// The satellite estimate goes over the overview charts and under every
+		// more detailed one.
+		estimateDrawn := false
+		drawEstimate := func() {
+			if !estimateDrawn {
+				estimateDrawn = true
+				r.drawEstimatedDepth(dc, estimate, measured, safeDepthM, transparentLand)
+				// A shoal the overview charts and the estimate doesn't show
+				// stays on the map.
+				for _, f := range features {
+					if !skip(f.class) && !(transparentLand && isLandClass(f.class)) && r.estimateMisses(f) {
+						drawFeature(dc, f, passAreas, project, scale, safeDepthM, bbox, z, style)
+					}
+				}
+			}
+		}
 		for _, f := range features {
+			if ownsDepth(f) {
+				drawEstimate()
+			}
 			class := f.class
 			if skip(class) {
 				continue
@@ -1609,6 +1634,7 @@ func (r *ENCRenderer) drawENCTile(features []*mongoFeature, z, x, y int, opts Re
 			}
 			drawFeature(dc, f, passAreas, project, scale, safeDepthM, bbox, z, style)
 		}
+		drawEstimate()
 	}
 
 	if opts.areasOnly {
@@ -1624,6 +1650,9 @@ func (r *ENCRenderer) drawENCTile(features []*mongoFeature, z, x, y int, opts Re
 	// at overview zoom and the coarse-cell ones the window would drop are
 	// exactly the ones we want to keep (see queryTileFeatures alwaysClasses).
 	for _, f := range features {
+		if estimate != nil && estimateReplacesCoast(f) && !r.estimateMisses(f) {
+			continue
+		}
 		if skip(f.class) {
 			continue
 		}
@@ -1668,6 +1697,10 @@ func (r *ENCRenderer) drawENCTile(features []*mongoFeature, z, x, y int, opts Re
 			continue
 		}
 		drawFeature(dc, f, passLines, project, scale, safeDepthM, bbox, z, style)
+	}
+
+	if (estimate != nil || measured != nil) && z >= estDepthLabelMinZoom {
+		drawEstimatedSoundings(dc, estimate, measured, r.chartCovers(features, project))
 	}
 
 	// --- point pass --- (scale-windowed).
