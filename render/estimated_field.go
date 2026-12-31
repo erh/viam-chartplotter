@@ -13,7 +13,7 @@ const (
 	estFieldMargin  = 5   // pixels of the neighbouring tiles that smoothing looks at
 	estFieldSigma   = 1.3 // pixels of the pyramid
 	estFieldReach   = 4
-	estMeasuredPull = 4 // how much more a measured depth counts than an estimate
+	estMeasuredPull = 20 // how much more a measured depth counts than an estimate
 
 	estShoreMinZoom = 11
 	estCoastMinZoom = 13 // from here the shoreline and docks have an outline

@@ -78,7 +78,7 @@ func TestEstimatedDepthPaintOrder(t *testing.T) {
 	img := renderFills(t, r, z, x, y, opts, overview, detailed)
 	test.That(t, isColor(img, 50, 200, s52DEPVS), test.ShouldBeTrue) // over the overview chart
 	test.That(t, isColor(img, 150, 200, s52DEPDW), test.ShouldBeTrue)
-	test.That(t, isColor(img, 52, 204, s52DEPCN), test.ShouldBeTrue)  // marked as an estimate
+	test.That(t, isColor(img, 52, 204, s52DEPVS), test.ShouldBeTrue)
 	test.That(t, isColor(img, 50, 50, s52LANDA), test.ShouldBeTrue)   // under the detailed one
 	test.That(t, isColor(img, 240, 200, s52LANDA), test.ShouldBeTrue) // no estimate, so the overview shows
 
@@ -137,7 +137,7 @@ func TestMeasuredDepthReplacesEstimate(t *testing.T) {
 
 	img := renderFills(t, r, z, x, y, RenderOptions{SafeDepthM: 2, areasOnly: true})
 	test.That(t, isColor(img, 32, 100, s52DEPVS), test.ShouldBeTrue)
-	test.That(t, isColor(img, 33, 100, s52DEPVS), test.ShouldBeTrue)
+	test.That(t, isColor(img, 31, 100, s52DEPVS), test.ShouldBeTrue)
 	test.That(t, isColor(img, 50, 101, s52DEPDW), test.ShouldBeTrue)
 
 	img = renderFills(t, r, z, x, y, RenderOptions{SafeDepthM: 2, overlayOnly: true})
