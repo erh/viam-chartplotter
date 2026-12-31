@@ -1,5 +1,37 @@
 import SwiftUI
 
+/// Fetches camera frames, never with two requests open for one camera.
+@MainActor
+enum CameraFetcher {
+    private static var inFlight: [URL: Task<Data?, Never>] = [:]
+
+    /// Apart from the boat data's session, so frames can't hold up those
+    /// polls, and with a timeout short enough that one lost request doesn't
+    /// freeze the picture for a minute.
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 5
+        config.urlCache = nil
+        return URLSession(configuration: config)
+    }()
+
+    /// The next frame, or nil if the request failed. Shares a request that is
+    /// already open. The request outlives a cancelled caller, because the boat
+    /// can still be working on it when full screen takes over from the grid.
+    static func frame(from url: URL) async -> Data? {
+        if let open = inFlight[url] { return await open.value }
+        let request = Task { () -> Data? in
+            defer { inFlight[url] = nil }
+            guard let (data, resp) = try? await session.data(from: url),
+                (resp as? HTTPURLResponse)?.statusCode == 200
+            else { return nil }
+            return data
+        }
+        inFlight[url] = request
+        return await request.value
+    }
+}
+
 /// Polls a display-API camera endpoint (/api/camera/{name}.jpg) fast enough
 /// to look like video, one request at a time. The boat answers in a few milliseconds and the cameras
 /// run at about 30 fps, so the wait between polls is nearly all of the lag.
@@ -15,16 +47,6 @@ struct PolledCameraImage: View {
         let url: URL
         let paused: Bool
     }
-
-    /// Apart from the boat data's session, so frames can't hold up those
-    /// polls, and with a timeout short enough that one lost request doesn't
-    /// freeze the picture for a minute.
-    private static let session: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 5
-        config.urlCache = nil
-        return URLSession(configuration: config)
-    }()
 
     var body: some View {
         ZStack {
@@ -48,8 +70,7 @@ struct PolledCameraImage: View {
         var last: Data?
         while !Task.isCancelled {
             let start = clock.now
-            guard let (data, resp) = try? await Self.session.data(from: url),
-                (resp as? HTTPURLResponse)?.statusCode == 200
+            guard let data = await CameraFetcher.frame(from: url)
             else {
                 try? await Task.sleep(for: .seconds(1))
                 continue
