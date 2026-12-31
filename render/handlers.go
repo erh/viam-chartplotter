@@ -553,8 +553,8 @@ func (h *ENCHandlers) handleTile(w http.ResponseWriter, r *http.Request) {
 // build is part of it, so attaching or replacing one never serves old tiles.
 func (r *ENCRenderer) tileCacheKey(style RenderStyle, skipNavaids, transparentLand bool, skipClasses map[string]bool) string {
 	k := tileCacheKey(style, skipNavaids, transparentLand, skipClasses)
-	if r.estDepth != nil {
-		k += "-est" + r.estDepth.version
+	if d := r.estDepth.current(); d != nil {
+		k += "-est" + d.version
 	}
 	return k
 }

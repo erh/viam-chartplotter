@@ -25,22 +25,30 @@ corrected for the transducer and tide, and only true along the track itself.
 
 ## Making one
 
-```
-pip install numpy scipy scikit-learn rasterio pillow
-./satdepth.py images 18RTN --work work --years 2025 2026   # once per Sentinel-2 tile
-./satdepth.py tide boat1.csv.gz --out tide.json
-./satdepth.py build boat1.csv.gz@1.52 boat2.csv.gz@0.9 --work work --tide tide.json --out satdepth
+Configure a [`depthsync`](../../README.md#depthsync) component. It fetches each
+boat's soundings (`soundings.go`), then runs `satdepth.py` with a job file and
+puts the result in place if it's accurate enough (`builder.go`).
+
+To run the script by hand, `pip install -r requirements.txt` and give it a job:
+
+```json
+{
+  "images": "images", "out": "satdepth", "years": [2025, 2026],
+  "regions": [{"name": "bahamas"}],
+  "boats": [{"dir": "soundings/my-boat", "transducer_m": 1.52}]
+}
 ```
 
 Tiles the boats hardly visited borrow depths from finished tiles they overlap, or
 use the fit to every sounded tile when they share no shallow water with one.
 Those are less certain.
 
-`build` prints how far off it is in 5 km squares it wasn't shown, and in whole
-tiles it wasn't shown, which is the worst case for places no boat has been.
+It prints how far off it is in 5 km squares it wasn't shown, and in whole tiles
+it wasn't shown, which is the worst case for places no boat has been. The same
+numbers go in `report.json`.
 
-Soundings are gzipped CSV with a header and these columns, already cleaned of
-false readings:
+A boat's `dir` has any number of gzipped CSV files with a header and these
+columns, already cleaned of false readings:
 
 | column | meaning |
 |---|---|
@@ -49,11 +57,8 @@ false readings:
 | depth | metres below the transducer |
 | n | readings behind the row |
 
-The number after `@` is how far that boat's transducer is below the waterline, in
-metres. To add a boat, add its file and build again.
-
 Soundings show where a boat has been, so don't commit them.
 
-Then set `estimated_depth_dir` on a chartplotter that has `mongo_uri`, or pass
-`-estimated-depth-dir` to `cmd/tileserver`. The images are Copernicus Sentinel
-data, free to use with that credit.
+Point `estimated_depth_dir` on a chartplotter that has `mongo_uri`, or
+`-estimated-depth-dir` on `cmd/tileserver`, at the result. The images are
+Copernicus Sentinel data, free to use with that credit.

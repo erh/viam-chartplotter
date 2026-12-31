@@ -61,7 +61,7 @@ type ENCRenderer struct {
 	logger logging.Logger
 
 	// estDepth is the optional satellite depth estimate (estimated_depth.go).
-	estDepth *estimatedDepth
+	estDepth estimatedDepthSource
 
 	// noMongoBlankCount counts blank OSM tiles served because no
 	// MongoDB collection is attached. Used to sample a warning at

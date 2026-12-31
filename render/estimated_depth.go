@@ -16,11 +16,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/fogleman/gg"
 	"golang.org/x/image/font/basicfont"
 
 	"github.com/beetlebugorg/s57/pkg/s57"
+	"go.viam.com/rdk/logging"
 )
 
 // Estimated depth comes from satellite images calibrated with a boat's own
@@ -88,23 +91,30 @@ func openDepthPyramid(dir string) (*depthPyramid, error) {
 }
 
 func openEstimatedDepth(dir string) (*estimatedDepth, error) {
-	v, err := os.ReadFile(filepath.Join(dir, "VERSION"))
+	version, err := estimatedDepthVersion(dir)
 	if err != nil {
-		return nil, fmt.Errorf("estimated depth: %w", err)
+		return nil, err
 	}
 	p, err := openDepthPyramid(dir)
 	if err != nil {
 		return nil, err
 	}
-	d := &estimatedDepth{depthPyramid: *p}
+	d := &estimatedDepth{depthPyramid: *p, version: version}
 	if m := filepath.Join(dir, "measured"); dirExists(m) {
 		if d.measured, err = openDepthPyramid(m); err != nil {
 			return nil, err
 		}
 	}
-	sum := sha256.Sum256([]byte(strings.TrimSpace(string(v))))
-	d.version = hex.EncodeToString(sum[:4])
 	return d, nil
+}
+
+func estimatedDepthVersion(dir string) (string, error) {
+	v, err := os.ReadFile(filepath.Join(dir, "VERSION"))
+	if err != nil {
+		return "", fmt.Errorf("estimated depth: %w", err)
+	}
+	sum := sha256.Sum256([]byte(strings.TrimSpace(string(v))))
+	return hex.EncodeToString(sum[:4]), nil
 }
 
 func dirExists(dir string) bool {
@@ -112,15 +122,61 @@ func dirExists(dir string) bool {
 	return err == nil && st.IsDir()
 }
 
-// SetEstimatedDepthDir attaches a pyramid of estimated depths. Call it before
-// serving tiles.
-func (r *ENCRenderer) SetEstimatedDepthDir(dir string) error {
+// estimatedDepthSource is a pyramid that can be replaced while tiles are served:
+// depthsync points its "current" link at each new build.
+type estimatedDepthSource struct {
+	dir     string
+	logger  logging.Logger
+	loaded  atomic.Pointer[estimatedDepth]
+	checked atomic.Int64 // unix nanoseconds
+}
+
+const estDepthCheckEvery = time.Minute
+
+// current returns the pyramid to draw, or nil if there is none.
+func (s *estimatedDepthSource) current() *estimatedDepth {
+	if s.dir == "" {
+		return nil
+	}
+	now, last := time.Now().UnixNano(), s.checked.Load()
+	if now-last > int64(estDepthCheckEvery) && s.checked.CompareAndSwap(last, now) {
+		if err := s.reload(); err != nil && s.logger != nil {
+			s.logger.Debugf("keeping the loaded estimated depth: %v", err)
+		}
+	}
+	return s.loaded.Load()
+}
+
+func (s *estimatedDepthSource) reload() error {
+	// Follow the link once, so one pyramid's tiles all come from one build.
+	dir, err := filepath.EvalSymlinks(s.dir)
+	if err != nil {
+		return fmt.Errorf("estimated depth: %w", err)
+	}
+	old := s.loaded.Load()
+	if old != nil {
+		if v, err := estimatedDepthVersion(dir); err != nil || (v == old.version && dir == old.dir) {
+			return err
+		}
+	}
 	d, err := openEstimatedDepth(dir)
 	if err != nil {
 		return err
 	}
-	r.estDepth = d
+	s.loaded.Store(d)
+	if s.logger != nil && old != nil {
+		s.logger.Infof("estimated depth: now drawing %s", dir)
+	}
 	return nil
+}
+
+// SetEstimatedDepthDir attaches a pyramid of estimated depths. Call it before
+// serving tiles. The directory is checked for a new build every minute, so one
+// that doesn't exist yet returns an error but starts being drawn once it does.
+func (r *ENCRenderer) SetEstimatedDepthDir(dir string) error {
+	r.estDepth.dir, r.estDepth.logger = dir, r.logger
+	r.estDepth.checked.Store(time.Now().UnixNano())
+	return r.estDepth.reload()
 }
 
 // tile returns the depth codes for a tile, or nil where there are none. Past the
@@ -285,17 +341,19 @@ func estimateReplacesCoast(f *mongoFeature) bool {
 }
 
 func (r *ENCRenderer) estimatedTile(z, x, y int) *image.Gray {
-	if r.estDepth == nil {
+	d := r.estDepth.current()
+	if d == nil {
 		return nil
 	}
-	return r.depthTile(&r.estDepth.depthPyramid, z, x, y)
+	return r.depthTile(&d.depthPyramid, z, x, y)
 }
 
 func (r *ENCRenderer) measuredTile(z, x, y int) *image.Gray {
-	if r.estDepth == nil || r.estDepth.measured == nil {
+	d := r.estDepth.current()
+	if d == nil || d.measured == nil {
 		return nil
 	}
-	return r.depthTile(r.estDepth.measured, z, x, y)
+	return r.depthTile(d.measured, z, x, y)
 }
 
 func (r *ENCRenderer) depthTile(d *depthPyramid, z, x, y int) *image.Gray {
@@ -347,7 +405,8 @@ func (r *ENCRenderer) chartCovers(features []*mongoFeature, project func(lon, la
 // patch where the estimate has only deeper water. The chart is kept there: it is
 // the safer of the two.
 func (r *ENCRenderer) estimateMisses(f *mongoFeature) bool {
-	if r.estDepth == nil || ownsDepth(f) || f.geom.Type != s57.GeometryTypePolygon || len(f.geom.Coordinates) == 0 {
+	d := r.estDepth.current()
+	if d == nil || ownsDepth(f) || f.geom.Type != s57.GeometryTypePolygon || len(f.geom.Coordinates) == 0 {
 		return false
 	}
 	if f.class != "LNDARE" {
@@ -355,15 +414,15 @@ func (r *ENCRenderer) estimateMisses(f *mongoFeature) bool {
 			return false
 		}
 	}
-	if v, ok := r.estDepth.missed.Load(f.id); ok {
+	if v, ok := d.missed.Load(f.id); ok {
 		return v.(bool)
 	}
-	missed := r.findMissed(f)
-	r.estDepth.missed.Store(f.id, missed)
+	missed := r.findMissed(d, f)
+	d.missed.Store(f.id, missed)
 	return missed
 }
 
-func (r *ENCRenderer) findMissed(f *mongoFeature) bool {
+func (r *ENCRenderer) findMissed(d *estimatedDepth, f *mongoFeature) bool {
 	minLon, minLat, maxLon, maxLat := 180.0, 90.0, -180.0, -90.0
 	for _, c := range f.geom.Coordinates {
 		minLon, maxLon = min(minLon, c[0]), max(maxLon, c[0])
@@ -373,7 +432,7 @@ func (r *ENCRenderer) findMissed(f *mongoFeature) bool {
 		return false
 	}
 	// Every pixel of the search box, at a zoom that covers it with a few tiles.
-	z := min(estDepthShoalZoom, r.estDepth.maxZoom)
+	z := min(estDepthShoalZoom, d.maxZoom)
 	n := math.Exp2(float64(z)) * 256
 	pixel := func(lon, lat float64) (int, int) {
 		s := math.Sin(lat * math.Pi / 180)
@@ -393,14 +452,14 @@ func (r *ENCRenderer) findMissed(f *mongoFeature) bool {
 	x1, y1 := pixel(maxLon+estDepthShoalSearchDeg, minLat-estDepthShoalSearchDeg)
 	for ty := y0 / 256; ty <= y1/256; ty++ {
 		for tx := x0 / 256; tx <= x1/256; tx++ {
-			g := r.estimatedTile(z, tx, ty)
+			g := r.depthTile(&d.depthPyramid, z, tx, ty)
 			if g == nil {
 				continue
 			}
 			for py := max(y0, ty*256); py <= min(y1, ty*256+255); py++ {
 				for px := max(x0, tx*256); px <= min(x1, tx*256+255); px++ {
 					v := g.Pix[(py-ty*256)*g.Stride+px-tx*256]
-					if d, ok := estimateDM(v); (ok && d <= estDepthShoalDM) || v == estDepthLand {
+					if dm, ok := estimateDM(v); (ok && dm <= estDepthShoalDM) || v == estDepthLand {
 						seen++
 					}
 				}

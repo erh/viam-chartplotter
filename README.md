@@ -13,6 +13,7 @@ several models — one serves the app, the others keep MongoDB populated.
 | [`anchor-alarm`](#getting-notified) | sensor | the chartplotter's anchor alarm as readings, for cloud alerts |
 | [`datasync`](#datasync) | generic | keeps the `noaa` collection current (whole NOAA ENC catalog) |
 | [`weathersync`](#weathersync) | generic | decodes weather forecasts into the `weather` collection |
+| [`depthsync`](#depthsync) | generic | estimates depths from satellite images and your boats' soundings |
 
 All models share one MongoDB database (default `osm`). Populate it with
 `datasync` + `weathersync` (and `make ingest-osm-*` for the OSM underlay), then
@@ -49,7 +50,7 @@ boat's uplink.
 | `myboat_icon_path` | string | — | path to a custom boat icon |
 | `tile_server_base_url` | string | "" (same-origin; hosted server if `mongo_uri` unset) | base URL of a separate map+weather server the frontend fetches tiles+weather from, and that chart-data endpoints are proxied to when `mongo_uri` is unset. Empty = this instance serves its own. |
 | `chart_only` | bool | `false` | chart-extended (kiosk) mode: no boat/robot to connect to — the frontend skips the Viam connection and shows only the chart (no boat marker, AIS, nav, camera, or panels). Also auto-enabled when no host is resolvable. |
-| `estimated_depth_dir` | string | — | directory of satellite-estimated depth tiles, shown where there are only overview charts; see [`mapdata/satdepth`](mapdata/satdepth/README.md). Needs `mongo_uri` on the same instance. **Not for navigation.** |
+| `estimated_depth_dir` | string | — | directory of satellite-estimated depth tiles, such as [`depthsync`](#depthsync)'s `<dir>/current`, shown where there are only overview charts. Checked for a new build every minute. Needs `mongo_uri` on the same instance. **Not for navigation.** |
 | `movement_sensor` | string | — | movement sensor for `/api/state` (position/heading/SOG) and the [anchor alarm](#anchor-alarm) |
 | `depth_sensor` | string | — | depth sensor; adds `depth_ft` to `/api/state` |
 | `route_sensor` | string | — | N2K route sensor (e.g. viamboat); feeds `/api/route` |
@@ -821,6 +822,88 @@ from Mongo instead of each re-fetching GRIB.
   "attributes": { "mongo_uri": "mongodb://localhost:27017", "interval_hours": 6 }
 }
 ```
+
+---
+
+## depthsync
+
+`erh:viam-chartplotter:depthsync` — estimates shallow-water depth from Sentinel-2
+images and your own boats' soundings, for places where NOAA only has overview
+charts. Once on start, then every `interval_hours`, it pulls new soundings from
+Viam's cloud and, if there are any, rebuilds the depth tiles. New tiles replace
+the old ones only if they pass an accuracy check. **It's an estimate, not a
+survey, and not for navigation**: see [how it works and what it can't
+see](mapdata/satdepth/README.md).
+
+| attribute | type | default | description |
+|-----------|------|---------|-------------|
+| `dir` | string | **required** | absolute path of a directory for everything it makes. Not a RAM disk: allow about 1 GB for each 110 km square |
+| `regions` | list | **required** | areas to map, below |
+| `boats` | list | **required** | boats whose soundings to use, below |
+| `interval_hours` | int | `168` (a week) | how often to look for new soundings; after a failure it tries again within 6 hours |
+
+Each of `regions`:
+
+| attribute | type | default | description |
+|-----------|------|---------|-------------|
+| `name` | string | **required** | `bahamas` is known; any other name needs a `bbox` |
+| `bbox` | [number] | — | `[west, south, east, north]` in degrees, north of the equator |
+
+Each of `boats`:
+
+| attribute | type | default | description |
+|-----------|------|---------|-------------|
+| `name` | string | **required** | for the logs |
+| `machine_id` | string | **required** | the machine that captures the data below to Viam's cloud |
+| `movement_sensor` | string | **required** | its movement sensor, with `Position` captured |
+| `depth_sensor` | string | **required** | its depth sensor, with `Readings` captured |
+| `depth_key` | string | `Depth` | the reading with the depth below the transducer, in metres |
+| `transducer_m` | number | `0` | how far the transducer is below the waterline, in metres. Left out, depths come out too shallow by that much |
+| `since` | string | 3 years ago | the first day to look at, `YYYY-MM-DD` |
+| `api_key_id`, `api_key` | string | this machine's own | a key that can read the boat's data, needed when it's in another organization |
+| `org_id` | string | the boat's own | the organization that has the boat's data |
+
+```json
+{
+  "name": "depthsync",
+  "namespace": "rdk",
+  "type": "generic",
+  "model": "erh:viam-chartplotter:depthsync",
+  "attributes": {
+    "dir": "/var/lib/viam-chartplotter/depth",
+    "regions": [
+      { "name": "bahamas" },
+      { "name": "bvi", "bbox": [-64.9, 18.2, -64.2, 18.8] }
+    ],
+    "boats": [
+      {
+        "name": "my-boat",
+        "machine_id": "00000000-0000-0000-0000-000000000000",
+        "movement_sensor": "gps",
+        "depth_sensor": "depth",
+        "transducer_m": 1.52,
+        "api_key_id": "...",
+        "api_key": "..."
+      }
+    ]
+  }
+}
+```
+
+To show the result, set `"estimated_depth_dir": "/var/lib/viam-chartplotter/depth/current"`
+on a chartplotter on the same machine. It picks up new builds by itself.
+
+- It needs `python3` with `venv` (`python3-venv` on Debian and Ubuntu), and
+  installs what else it needs in `dir`. One region's first build downloads its
+  images, which took about 20 minutes for the Bahamas on a 24-core machine with
+  128 GB of memory. Later ones reuse them. To get newer images, delete `images`
+  in `dir`.
+- A region needs a boat to have been there: at least 500 spots in clear water
+  under about 10 m, in one 110 km square.
+- Everyone who can see the chart can see the measured depths, and so where the
+  boats have been.
+- `{"command": "status"}` reports what it's doing, errors for each boat, and how
+  accurate the current depths are. `{"command": "sync_now"}` runs it now.
 
 ---
 

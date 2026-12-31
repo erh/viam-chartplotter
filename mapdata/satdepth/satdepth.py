@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Estimate shallow-water depth from Sentinel-2 images and a boat's soundings.
+"""Estimate shallow-water depth from Sentinel-2 images and boats' soundings.
 
-See README.md. Needs numpy, scipy, scikit-learn, rasterio and pillow.
+Usage: satdepth.py JOB.json
+
+The depthsync component writes the job and runs this. See README.md.
 """
-import argparse, gzip, json, os, re, urllib.request, warnings
+import gzip, json, multiprocessing, os, re, sys, time, urllib.request, warnings
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
@@ -29,20 +31,69 @@ MAX_SHOWN_M = 10.0  # and errors grow before that
 VISIBLE_LN_GREEN = 5.6  # deep water is 4.7 to 5.4 in every tile, and a bottom at 8 m about 6.4
 FAR_M = 2000        # this far from any sounding, the map also heeds NOAA's overview depths
 MARGIN_M = 0.3      # taken off every estimate, to err shallow; twice that with no soundings near
+MIN_TIDE_HOURS = 200
 MIN_CELLS = 500     # soundings, or depths from neighbours, a tile needs for its own fit
 FAR = 101           # added to the code of an estimate that far out
 LAND, DEEP, NODATA = 253, 254, 255  # DEEP: the image shows no bottom
 
 
+# Regions known by name, as the Sentinel-2 tiles with shallow water in them.
+REGIONS = {"bahamas": """
+    17QNG 17QPG 17QQE 17QQF 17QQG 17QRE 17QRF 17QRG 17RPH 17RPJ 17RPK 17RPL 17RQH 17RQJ 17RQK 17RQL 17RRH 17RRJ
+    18QTK 18QTL 18QTM 18QUK 18QUL 18QUM 18QVK 18QVL 18QVM 18QWK 18QWL 18QWM 18QXJ 18QXK 18QXL 18QYJ 18QYK
+    18RTN 18RTP 18RTQ 18RTR 18RUN 18RUP 18RUQ 18RVN""".split()}
+
+
+def retry(f, *args):
+    for wait in (2, 10, None):
+        try:
+            return f(*args)
+        except OSError:  # rasterio's read errors are these too
+            if wait is None:
+                raise
+            time.sleep(wait)
+
+
 def get(url):
-    return urllib.request.urlopen(url, timeout=30).read().decode()
+    return retry(lambda: urllib.request.urlopen(url, timeout=30).read().decode())
+
+
+# --- regions ----------------------------------------------------------------
+
+def tiles_in(west, south, east, north):
+    """The Sentinel-2 tiles that touch a box, each as the names it may have."""
+    out = []
+    for zone in range(int((west + 180) // 6) + 1, int((east + 180) // 6) + 2):
+        crs, z0 = f"EPSG:{32600 + zone}", zone * 6 - 186
+        for north_km in range(0, 94):
+            for east_km in range(1, 9):
+                # Tiles hang 109.8 km down and right from their square's top left.
+                e, n = np.meshgrid(np.linspace(0, 109800, 5) + east_km * 1e5, (north_km + 1) * 1e5 - np.linspace(0, 109800, 5))
+                if n.min() < 0:
+                    continue
+                lon, lat = map(np.array, transform(crs, "EPSG:4326", e.ravel(), n.ravel()))
+                if (max(west, z0) >= min(east, z0 + 6) or lon.max() < max(west, z0) or lon.min() > min(east, z0 + 6)
+                        or lat.max() < south or lat.min() > north):
+                    continue
+                square = ("STUVWXYZ", "ABCDEFGH", "JKLMNPQR")[zone % 3][east_km - 1]
+                square += "ABCDEFGHJKLMNPQRSTUV"[(north_km + (5 if zone % 2 == 0 else 0)) % 20]
+                bands = ["CDEFGHJKLMNPQRSTUVWX"[min(int((v + 80) // 8), 19)] for v in (lat.mean(), lat.max(), lat.min())]
+                out.append([f"{zone}{b}{square}" for b in dict.fromkeys(bands)])
+    return out
+
+
+def region_tiles(region):
+    if region.get("bbox"):
+        return tiles_in(*region["bbox"])
+    return [[t] for t in REGIONS[region["name"].lower()]]
 
 
 # --- images ---------------------------------------------------------------
 
-def images(tile, out, count, years):
+def images(tile, out, years, count=8):
     """Pick the clearest scenes and save their per-pixel median, after matching
-    each scene's brightness to the rest so scene edges don't show."""
+    each scene's brightness to the rest so scene edges don't show. False if the tile
+    has none."""
     base = f"sentinel-s2-l2a-cogs/{int(tile[:2])}/{tile[2]}/{tile[3:]}/"
 
     def listing(ym):
@@ -72,8 +123,10 @@ def images(tile, out, count, years):
         for _, p, orbit in sorted((x for x in ex.map(score, found) if x), key=lambda x: x[:2]):
             orbits.setdefault(orbit, []).append(p)
         scenes = [p for ps in orbits.values() for p in ps[:count]]
+        if not scenes:
+            return False
         jobs = [(p, b) for p in scenes for b in BANDS]
-        got = dict(zip(jobs, ex.map(read, jobs)))
+        got = dict(zip(jobs, ex.map(lambda j: retry(read, j), jobs)))
     px = {b: np.stack([got[(p, b)][0] for p in scenes]) for b in BANDS}
     tr, crs = got[jobs[0]][1:]
     del got
@@ -125,21 +178,62 @@ def images(tile, out, count, years):
 
     with ThreadPoolExecutor(4) as ex:
         comp = np.concatenate(list(ex.map(strip, range(0, SIZE, 305))), 1)
-    np.savez(out / f"{tile}.npz", comp=comp, tr=np.array(tr)[:6], crs=crs, scenes=[p.split("/")[-2] for p in scenes])
-    print(tile, "from", len(scenes), "scenes in", len(orbits), "orbits")
+    part = out / f"{tile}.part.npz"  # half precision is finer than the images are
+    np.savez_compressed(part, comp=comp.astype("f2"), tr=np.array(tr)[:6], crs=crs, scenes=[p.split("/")[-2] for p in scenes])
+    part.rename(out / f"{tile}.npz")
+    print(f"{tile}: {len(scenes)} scenes from {len(orbits)} orbits", flush=True)
+    return True
+
+
+def fetch_images(names, out, years):
+    """The image file of a tile, downloaded if need be, or None if there is none.
+    names are what the tile may be called."""
+    for t in names:
+        if (out / f"{t}.npz").exists():
+            return out / f"{t}.npz"
+    if (out / f"{names[0]}.none").exists():
+        return None
+    for t in names:
+        if images(t, out, years):
+            return out / f"{t}.npz"
+    (out / f"{names[0]}.none").touch()
+    return None
+
+
+def fetch_all(regions, out, years):
+    """Each region's image files. A tile in two regions goes to the first."""
+    out.mkdir(parents=True, exist_ok=True)
+    wanted = [(i, names) for i, region in enumerate(regions) for names in region_tiles(region)]
+    # One tile's scenes take several GB.
+    ram = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    workers = int(min(4, max(1, ram // 24e9)))
+    paths, seen = [[] for _ in regions], set()
+    with ProcessPoolExecutor(workers, max_tasks_per_child=1) as ex:
+        jobs = [(i, ex.submit(fetch_images, names, out, years)) for i, names in wanted]
+        for i, job in jobs:
+            path = job.result()
+            if path and path not in seen:
+                seen.add(path)
+                paths[i].append(path)
+    return paths
+
+
+def composite(path):
+    z = np.load(path)
+    return z["comp"].astype("f4"), z["tr"], str(z["crs"])
 
 
 # --- soundings --------------------------------------------------------------
 
-def read_soundings(specs, transducer=0.0):
-    """Read files given as PATH or PATH@METRES, the boat's own transducer depth.
-    Depths come back measured from the waterline."""
-    rows = []
-    for spec in specs:
-        path, _, below = spec.partition("@")
-        a = np.loadtxt(gzip.open(path, "rt"), delimiter=",", skiprows=1, ndmin=2)
-        a[:, 3] += float(below) if below else transducer
-        rows.append(a)
+def read_soundings(boats):
+    """Every boat's rows, with depths from the waterline and the boat's number."""
+    rows = [np.zeros((0, 6))]
+    for i, boat in enumerate(boats):
+        for path in sorted(Path(boat["dir"]).glob("*.csv.gz")):
+            a = np.loadtxt(gzip.open(path, "rt"), delimiter=",", skiprows=1, ndmin=2)
+            if len(a):
+                a[:, 3] += boat["transducer_m"]
+                rows.append(np.c_[a, np.full(len(a), i)])
     return np.vstack(rows)
 
 
@@ -148,10 +242,10 @@ def tide_basis(hour):
     return np.stack([np.cos(a), np.sin(a)], 2).reshape(len(a), -1)
 
 
-def tide(paths, out):
-    """Fit the tide to the hours the boat sat still."""
-    p = read_soundings(paths)
-    site = np.round(p[:, 0] * 500) * 1e6 + np.round(p[:, 1] * 500)  # about 200 m
+def tide(p):
+    """Fit the tide to the hours the boats sat still. Returns the fit and how far
+    low water is below the middle, or None without enough of them."""
+    site = (np.round(p[:, 0] * 500) * 1e6 + np.round(p[:, 1] * 500)) * 100 + p[:, 5]  # about 200 m, by boat
     groups = {}
     for s, h, d, n in zip(site, p[:, 2], p[:, 3], p[:, 4]):
         groups.setdefault((s, h), []).append((d, n))
@@ -160,9 +254,11 @@ def tide(paths, out):
         d, n = np.array(sorted(v)).T
         if n.sum() >= 120:
             rows.append((s, h, d[np.searchsorted(np.cumsum(n), n.sum() / 2)]))
-    rows = np.array(rows)
+    rows = np.array(rows).reshape(-1, 3)
     sites, inv, cnt = np.unique(rows[:, 0], return_inverse=True, return_counts=True)
     rows = rows[cnt[inv] >= 15]
+    if len(rows) < MIN_TIDE_HOURS:
+        return None
     sites, inv = np.unique(rows[:, 0], return_inverse=True)
     a = np.hstack([np.eye(len(sites))[inv], tide_basis(rows[:, 1] + 0.5)])
     ok = np.ones(len(rows), bool)
@@ -172,10 +268,10 @@ def tide(paths, out):
         ok = abs(r) < 4 * max(1.4826 * np.median(abs(r[ok])), 0.05)
     t = c[len(sites):]
     amp = np.hypot(t[::2], t[1::2])
+    print(f"tide: {ok.sum()} hours at {len(sites)} anchorages, left over {r[ok].std():.3f} m; "
+          "M2 S2 N2 K1 O1 =", amp.round(3), flush=True)
     # Low water: M2, K1 and O1 all at their lowest.
-    out.write_text(json.dumps({"coef": t.tolist(), "z0": float(amp[0] + amp[3] + amp[4])}))
-    print(f"{ok.sum()} hours at {len(sites)} anchorages, left over {r[ok].std():.3f} m; "
-          "M2 S2 N2 K1 O1 =", amp.round(3))
+    return t, amp[0] + amp[3] + amp[4]
 
 
 # --- depth ------------------------------------------------------------------
@@ -195,9 +291,8 @@ def fit(x, y):
 
 def sounded_cells(path, lat, lon, depth):
     """The colour and the median depth of every pixel the boats sounded."""
-    z = np.load(path)
-    comp, tr = z["comp"], z["tr"]
-    e, n = transform("EPSG:4326", str(z["crs"]), lon, lat)
+    comp, tr, crs = composite(path)
+    e, n = transform("EPSG:4326", crs, lon, lat)
     c = np.floor((np.array(e) - tr[2]) / tr[0]).astype(int)
     r = np.floor((np.array(n) - tr[5]) / tr[4]).astype(int)
     ok = (c >= 0) & (r >= 0) & (c < SIZE) & (r < SIZE) & (depth > 0.3) & (depth < 30)
@@ -262,8 +357,7 @@ def estimate(path, cells, done, general=None):
     """Depth codes for a tile, or None if it has too few soundings and shares no
     shallow water with a finished tile. general, the fit to every sounded tile,
     is for those that never will."""
-    z = np.load(path)
-    comp, tr, crs = z["comp"], z["tr"], str(z["crs"])
+    comp, tr, crs = composite(path)
     x, y, rr, cc = cells
     how = f"{len(y)} sounded cells"
     if len(y) < 1500:
@@ -318,12 +412,16 @@ def estimate(path, cells, done, general=None):
 def score(title, y, guess):
     ok = np.isfinite(guess) & (guess - MARGIN_M < MAX_SHOWN_M)
     y, g = y[ok], guess[ok] - MARGIN_M
+    out = []
     print(title)
     print("true depth   points  typical error  90% within  >1 m too deep")
     for lo, hi in ((0, 3), (3, 5), (5, 8), (8, 12), (12, 30)):
         e = (g - y)[(y >= lo) & (y < hi)]
         if len(e):
-            print(f"{lo:3}-{hi:<2} m {len(e):10} {np.median(abs(e)):11.2f} m {np.percentile(abs(e), 90):9.2f} m {(e > 1).mean():11.1%}")
+            print(f"{lo:3}-{hi:<2} m {len(e):10} {np.median(abs(e)):11.2f} m {np.percentile(abs(e), 90):9.2f} m {(e > 1).mean():11.1%}", flush=True)
+            out.append({"from_m": lo, "to_m": hi, "points": len(e), "typical_error_m": round(float(np.median(abs(e))), 2),
+                        "over_1m_too_deep": round(float((e > 1).mean()), 4)})
+    return out
 
 
 def lonlat(z, px, py):
@@ -468,17 +566,28 @@ def far_from_soundings(lat, lon):
     return far
 
 
-def build(work, paths, tide_file, transducer, out, zoom):
-    p = read_soundings(paths, transducer)
-    t = json.loads(tide_file.read_text())
-    depth = p[:, 3] - tide_basis(p[:, 2] + 0.5) @ np.array(t["coef"]) - t["z0"]
-    paths = sorted(work.glob("*.npz"))
+def estimate_region(name, paths, p):
+    """Depth codes for a region's tiles, its soundings' depths at low water, and
+    how the fit scored on places it wasn't shown."""
+    print(f"--- {name}: {len(p)} soundings, {len(paths)} tiles", flush=True)
+    report = {"name": name, "tiles": len(paths), "soundings": len(p)}
+    fitted = tide(p)
+    report["tide_corrected"] = fitted is not None
+    depth = p[:, 3].copy()
+    if fitted:
+        depth -= tide_basis(p[:, 2] + 0.5) @ fitted[0] + fitted[1]
+    else:
+        print("too few hours at anchor to work out the tide, so depths aren't corrected for it", flush=True)
+
     with ThreadPoolExecutor(4) as ex:
         cells = dict(zip(paths, ex.map(lambda f: sounded_cells(f, p[:, 0], p[:, 1], depth), paths)))
-    paths.sort(key=lambda f: -len(cells[f][1]))
+    paths = sorted(paths, key=lambda f: -len(cells[f][1]))
     known = [f for f in paths if len(cells[f][1]) >= MIN_CELLS]
+    if not known:
+        raise SystemExit(f"{name}: too few soundings in water the satellite can see the bottom of; "
+                         f"one tile needs at least {MIN_CELLS} spots, and the most has {len(cells[paths[0]][1]) if paths else 0}")
     y = np.concatenate([cells[f][1] for f in known])
-    score("In 5 km squares it wasn't shown:", y, np.concatenate([held_out(*cells[f]) for f in known]))
+    report["near_soundings"] = score("In 5 km squares it wasn't shown:", y, np.concatenate([held_out(*cells[f]) for f in known]))
 
     def pooled(leave_out=None):
         rng, xs, ys = np.random.default_rng(0), [], []
@@ -491,7 +600,7 @@ def build(work, paths, tide_file, transducer, out, zoom):
         return fit(np.vstack(xs), np.concatenate(ys))
 
     if len(known) > 1:
-        score("In whole tiles it wasn't shown:", y, np.concatenate(
+        report["unvisited"] = score("In whole tiles it wasn't shown:", y, np.concatenate(
             [pooled(f).predict(cells[f][0][:, :3] - 6) for f in known]))
     general, grids, waiting = pooled(), [], paths
     while waiting:
@@ -506,6 +615,39 @@ def build(work, paths, tide_file, transducer, out, zoom):
             f = later.pop(0)
             grids.append(estimate(f, cells[f], grids, general))
         waiting = later
+    return grids, depth, report
+
+
+def extent(paths):
+    """west, south, east, north of some image files."""
+    lon, lat = [], []
+    for f in paths:
+        z = np.load(f)
+        tr = z["tr"]
+        x, y = transform(str(z["crs"]), "EPSG:4326", *zip(*[
+            (tr[2] + i * tr[0], tr[5] + j * tr[4]) for i in (0, SIZE) for j in (0, SIZE)]))
+        lon += x
+        lat += y
+    return min(lon), min(lat), max(lon), max(lat)
+
+
+def build(job):
+    out, regions, zoom = Path(job["out"]), job["regions"], job.get("zoom", 13)
+    images_of = fetch_all(regions, Path(job["images"]), job["years"])
+    p = read_soundings(job["boats"])
+    print(f"{len(p)} soundings from {len(job['boats'])} boats", flush=True)
+    grids, kept, reports, used = [], [], [], np.zeros(len(p), bool)
+    for region, paths in zip(regions, images_of):
+        if not paths:
+            raise SystemExit(f"{region['name']}: no satellite images")
+        w, s, e, n = extent(paths)
+        here = ~used & (p[:, 0] >= s) & (p[:, 0] <= n) & (p[:, 1] >= w) & (p[:, 1] <= e)
+        used |= here
+        got, depth, report = estimate_region(region["name"], paths, p[here])
+        grids += got
+        kept.append(np.c_[p[here, :2], depth])
+        reports.append(report)
+    lat, lon, depth = np.vstack(kept).T
 
     tiles = {}
     with ProcessPoolExecutor(6) as ex:
@@ -513,40 +655,13 @@ def build(work, paths, tide_file, transducer, out, zoom):
             for k, v in got.items():
                 tiles[k] = v if k not in tiles else blend(tiles[k], v)
     tiles = {k: v for k, (v, _) in tiles.items()}
-    write_pyramid(measured_tiles(p[:, 0], p[:, 1], depth, tiles, zoom + 1, zoom), out / "measured", zoom + 1, 0)
+    write_pyramid(measured_tiles(lat, lon, depth, tiles, zoom + 1, zoom), out / "measured", zoom + 1, 0)
     # One zoom out, the second shallowest of four pixels.
-    write_pyramid({k: v for k, v in tiles.items() if (v <= LAND).any()}, out, zoom, 1,
-                  far_from_soundings(p[:, 0], p[:, 1]))
-    (out / "VERSION").write_text(json.dumps({"soundings": len(p), "made": str(np.datetime64("now"))}) + "\n")
-
-
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    sub = ap.add_subparsers(dest="cmd", required=True)
-    a = sub.add_parser("images", help="download and combine satellite images for one Sentinel-2 tile")
-    a.add_argument("tile", help="for example 18RTN")
-    a.add_argument("--work", type=Path, required=True)
-    a.add_argument("--count", type=int, default=8, help="scenes from each orbit")
-    a.add_argument("--years", type=int, nargs="+", required=True)
-    a = sub.add_parser("tide", help="fit the tide to anchored soundings")
-    a.add_argument("soundings", nargs="+")
-    a.add_argument("--out", type=Path, required=True)
-    a = sub.add_parser("build", help="fit depth and write the tiles")
-    a.add_argument("soundings", nargs="+")
-    a.add_argument("--work", type=Path, required=True)
-    a.add_argument("--tide", type=Path, required=True)
-    a.add_argument("--transducer", type=float, default=0.0, help="metres below the waterline, for files without their own")
-    a.add_argument("--out", type=Path, required=True)
-    a.add_argument("--zoom", type=int, default=13)
-    o = ap.parse_args()
-    if o.cmd == "images":
-        o.work.mkdir(parents=True, exist_ok=True)
-        images(o.tile, o.work, o.count, o.years)
-    elif o.cmd == "tide":
-        tide(o.soundings, o.out)
-    else:
-        build(o.work, o.soundings, o.tide, o.transducer, o.out, o.zoom)
+    write_pyramid({k: v for k, v in tiles.items() if (v <= LAND).any()}, out, zoom, 1, far_from_soundings(lat, lon))
+    (out / "report.json").write_text(json.dumps({"regions": reports}, indent=1) + "\n")
+    (out / "VERSION").write_text(json.dumps({"soundings": len(lat), "made": str(np.datetime64("now"))}) + "\n")
 
 
 if __name__ == "__main__":
-    main()
+    multiprocessing.set_start_method("spawn")
+    build(json.loads(Path(sys.argv[1]).read_text()))

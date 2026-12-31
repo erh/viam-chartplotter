@@ -27,6 +27,9 @@ func main() {
 		// shared Mongo the chartplotter / tileserver read from.
 		resource.APIModel{generic.API, vc.DataSyncModel},
 		resource.APIModel{generic.API, weather.WeatherSyncModel},
+		// depthsync estimates depths from satellite images and boats'
+		// soundings, for a chartplotter's estimated_depth_dir.
+		resource.APIModel{generic.API, vc.DepthSyncModel},
 	)
 
 }

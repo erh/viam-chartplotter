@@ -382,7 +382,7 @@ func StartChartplotterServer(
 	if estimatedDepthDir != "" {
 		// Optional, so a missing or half-copied one doesn't take the charts down.
 		if err := encRenderer.SetEstimatedDepthDir(estimatedDepthDir); err != nil {
-			logger.Warnf("estimated depth disabled: %v", err)
+			logger.Warnf("no estimated depth to show yet: %v", err)
 		}
 	}
 	encTileCache, err := render.NewENCTileCache(filepath.Join(encDir, "tiles"))

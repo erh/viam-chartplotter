@@ -294,3 +294,26 @@ func TestEstimatedDepthCacheKey(t *testing.T) {
 	test.That(t, a, test.ShouldNotEqual, plain)
 	test.That(t, key(r), test.ShouldNotEqual, a)
 }
+
+func TestEstimatedDepthPicksUpNewBuild(t *testing.T) {
+	builds, dir := t.TempDir(), filepath.Join(t.TempDir(), "current")
+	r := NewENCRenderer(logging.NewTestLogger(t))
+	test.That(t, r.SetEstimatedDepthDir(dir), test.ShouldNotBeNil) // nothing built yet
+	test.That(t, r.estimatedTile(12, 1, 1), test.ShouldBeNil)
+
+	for _, name := range []string{"one", "two"} {
+		writeEstimate(t, filepath.Join(builds, name), name, 12, 1, 1, testCode)
+		_ = os.Remove(dir)
+		test.That(t, os.Symlink(filepath.Join(builds, name), dir), test.ShouldBeNil)
+		before := r.estDepth.current()
+		test.That(t, before == nil || filepath.Base(before.dir) != name, test.ShouldBeTrue) // not checked again yet
+		r.estDepth.checked.Store(0)
+		test.That(t, filepath.Base(r.estDepth.current().dir), test.ShouldEqual, name)
+		test.That(t, r.estimatedTile(12, 1, 1), test.ShouldNotBeNil)
+	}
+
+	// A build that has gone missing doesn't take the loaded one away.
+	test.That(t, os.Remove(dir), test.ShouldBeNil)
+	r.estDepth.checked.Store(0)
+	test.That(t, r.estDepth.current(), test.ShouldNotBeNil)
+}
