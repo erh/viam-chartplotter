@@ -16,6 +16,9 @@ On the chart it:
 - shows nothing deeper than the overview chart does, when it's more than 2 km
   from any sounding;
 - keeps the overview's small islands and drying patches where it sees none;
+- uses OpenStreetMap's finer shoreline in sheltered water, such as a marina, where
+  the images take docks and boats for land. That water has no known depth, so it's
+  painted as the shallowest;
 - is marked with a dot pattern, and with `~` in front of depths in feet;
 - is never used for auto-routing.
 
