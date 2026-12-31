@@ -226,7 +226,8 @@ struct ChartScreen: View {
     /// with the remote in zoom mode. The full-screen chart only.
     @State private var zoomAdjust: Double = 0
     @State private var isZooming = false
-    @FocusState private var zoomFocused: Bool
+    /// Zoom was picked in the options dialog, which has to close first.
+    @State private var zoomNext = false
 
     /// The demo sits closer in, so the harbor fills the screen.
     private var mapZoomOffset: Double { client.isDemo ? 0 : tvZoomOffset }
@@ -274,8 +275,9 @@ struct ChartScreen: View {
         zoomAdjust = min(max(zoomAdjust + step, -5), mapZoomOffset + 1)
     }
 
-    /// Up and down zoom, a press finishes. The only thing on screen that can
-    /// take focus while it shows, so the presses reach it and not the map.
+    /// Up and down zoom, a press finishes. Presented over the chart rather
+    /// than drawn on it: the map holds on to focus, and would get the
+    /// presses instead.
     private var zoomPanel: some View {
         Button { isZooming = false } label: {
             VStack(spacing: 4) {
@@ -284,10 +286,9 @@ struct ChartScreen: View {
                 Text("up: closer, down: wider, press: done")
                     .font(.caption)
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
+            .panelStyle()
         }
-        .focused($zoomFocused)
+        .buttonStyle(.card)
         .onMoveCommand { direction in
             switch direction {
             case .up: zoom(by: 1)
@@ -295,7 +296,11 @@ struct ChartScreen: View {
             default: break
             }
         }
-        .onAppear { zoomFocused = true }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .padding(24)
+        .onPlayPauseCommand { isZooming = false }
+        .onExitCommand { isZooming = false }
+        .presentationBackground(.clear)
     }
 
     private var chartHasOwnCell: Bool {
@@ -325,7 +330,7 @@ struct ChartScreen: View {
                     state: client.state, route: client.route,
                     track: client.track, anchor: client.anchor,
                     zoomOffset: mapZoomOffset - zoomAdjust,
-                    allowsZoom: !client.isDemo, isInteractive: !isZooming,
+                    allowsZoom: !client.isDemo,
                     isPanning: Binding(
                         get: { isPanning },
                         set: {
@@ -380,11 +385,6 @@ struct ChartScreen: View {
                     }
                 }
                 .padding(24)
-            }
-            if !camerasBig, isZooming {
-                zoomPanel
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                    .padding(24)
             }
             if !camerasBig, !isZooming {
             VStack {
@@ -494,6 +494,15 @@ struct ChartScreen: View {
             isZooming = false
             camerasBig = true
         }
+        .onChange(of: showOptions) { _, showing in
+            guard !showing, zoomNext else { return }
+            zoomNext = false
+            Task {
+                try? await Task.sleep(for: .milliseconds(400))
+                isZooming = true
+            }
+        }
+        .fullScreenCover(isPresented: $isZooming) { zoomPanel }
         .fullScreenCover(item: $fullScreenCamera) { cam in
             FullScreenCameraView(camera: cam)
         }
@@ -506,18 +515,14 @@ struct ChartScreen: View {
         // the dialog is the focus-reachable path to the floating
         // buttons' actions. The TV/Home button still leaves the app.
         .onPlayPauseCommand {
-            if isZooming {
-                isZooming = false
-            } else if isPanning {
+            if isPanning {
                 isPanning = false
             } else if !(client.info?.cameras ?? []).isEmpty {
                 camerasBig.toggle()
             }
         }
         .onExitCommand {
-            if isZooming {
-                isZooming = false
-            } else if isPanning || camerasBig {
+            if isPanning || camerasBig {
                 isPanning = false
                 camerasBig = false
             } else {
@@ -525,7 +530,7 @@ struct ChartScreen: View {
             }
         }
         .confirmationDialog("Options", isPresented: $showOptions) {
-            Button("Zoom") { isZooming = true }
+            Button("Zoom") { zoomNext = true }
             if zoomAdjust != 0 {
                 Button("Automatic zoom") { zoomAdjust = 0 }
             }

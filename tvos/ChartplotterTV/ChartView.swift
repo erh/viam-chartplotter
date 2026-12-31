@@ -182,7 +182,6 @@ private struct ChartMapRepresentable: UIViewRepresentable {
 
     func updateUIView(_ map: MKMapView, context: Context) {
         let co = context.coordinator
-        map.isUserInteractionEnabled = isInteractive
         co.onUserPan = {
             Task { @MainActor in isPanning = true }
         }
