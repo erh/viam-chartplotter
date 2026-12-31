@@ -64,11 +64,15 @@ type fakeCloud struct {
 }
 
 func (f *fakeCloud) TabularDataByMQL(
-	_ context.Context, orgID string, query []map[string]any, _ *app.TabularDataByMQLOptions,
+	ctx context.Context, orgID string, query []map[string]any, _ *app.TabularDataByMQLOptions,
 ) ([]map[string]any, error) {
 	m := query[0]["$match"].(map[string]any)
 	between, ok := m["capture_day"].(map[string]any)
 	if !ok { // FindOrg
+		if orgID == "slow" {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
 		if orgID != "org" {
 			return nil, errors.New("timed out")
 		}
@@ -132,7 +136,7 @@ func TestFetchSoundings(t *testing.T) {
 
 func TestFindOrg(t *testing.T) {
 	boat := &Boat{Name: "b", MachineID: "id", MovementSensor: "gps"}
-	org, err := boat.FindOrg(context.Background(), &fakeCloud{}, []string{"primary", "org"})
+	org, err := boat.FindOrg(context.Background(), &fakeCloud{}, []string{"slow", "primary", "org"})
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, org, test.ShouldEqual, "org")
 	_, err = boat.FindOrg(context.Background(), &fakeCloud{}, []string{"primary"})

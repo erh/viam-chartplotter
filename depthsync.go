@@ -276,8 +276,8 @@ func (d *depthSync) fetchBoat(ctx context.Context, i int, boxes []satdepth.Box) 
 	return satdepth.FetchSoundings(ctx, client.DataClient(), boat, boxes, d.builder.SoundingsDir(), time.Now(), d.logger)
 }
 
-// machineOrgIDs lists the organizations a machine's location is in, the primary
-// one first. Its data can be under any of them.
+// machineOrgIDs lists the organizations a machine's location is in. Its data can
+// be under any of them.
 func machineOrgIDs(ctx context.Context, ac *app.AppClient, machineID string) ([]string, error) {
 	robot, err := ac.GetRobot(ctx, machineID)
 	if err != nil {
@@ -288,11 +288,9 @@ func machineOrgIDs(ctx context.Context, ac *app.AppClient, machineID string) ([]
 		return nil, err
 	}
 	var ids []string
-	for _, primary := range []bool{true, false} {
-		for _, o := range loc.Organizations {
-			if o != nil && o.Primary == primary {
-				ids = append(ids, o.OrganizationID)
-			}
+	for _, o := range loc.Organizations {
+		if o != nil {
+			ids = append(ids, o.OrganizationID)
 		}
 	}
 	return ids, nil
