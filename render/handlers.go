@@ -147,6 +147,7 @@ func (h *ENCHandlers) Register(mux *http.ServeMux) {
 		return track(h.orUpstream(h.renderer.HasOSM, fn))
 	}
 	mux.HandleFunc("/noaa-enc/tile/", charts(h.handleTile))
+	mux.HandleFunc("/noaa-enc/version", charts(h.handleVersion))
 	mux.HandleFunc("/noaa-enc/debug", charts(h.needsDB(h.handleDebug)))
 	mux.HandleFunc("/noaa-enc/debug-tile/", charts(h.needsDB(h.handleDebugTile)))
 	mux.HandleFunc("/noaa-enc/debug-mongo/", charts(h.needsDB(h.handleDebugMongo)))
@@ -554,7 +555,7 @@ func (h *ENCHandlers) handleTile(w http.ResponseWriter, r *http.Request) {
 func (r *ENCRenderer) tileCacheKey(style RenderStyle, skipNavaids, transparentLand bool, skipClasses map[string]bool) string {
 	k := tileCacheKey(style, skipNavaids, transparentLand, skipClasses)
 	if d := r.estDepth.current(); d != nil {
-		k += "-est" + d.version
+		k += "-est" + strconv.Itoa(estDepthRulesVersion) + "-" + d.version
 	}
 	return k
 }
@@ -574,6 +575,16 @@ func tileCacheKey(style RenderStyle, skipNavaids, transparentLand bool, skipClas
 		k += "-skip:" + skipKey(skipClasses)
 	}
 	return k
+}
+
+// handleVersion names the current rendering rules and estimated-depth build. The
+// web app puts it in tile URLs, so browsers drop their saved tiles when it changes.
+//
+//	GET /noaa-enc/version
+func (h *ENCHandlers) handleVersion(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(map[string]string{"version": h.renderer.tileCacheKey(StyleWMS, false, false, nil)})
 }
 
 // handleCompareTest serves an HTML page that stacks /compare panels for the

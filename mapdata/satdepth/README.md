@@ -5,7 +5,7 @@ NOAA only has overview charts. The images show relative depth in clear water, an
 a boat's own soundings turn that into feet.
 
 **This is an estimate, not a survey, and not for navigation.** It can't see
-rocks, coral heads or anything narrower than about 20 m. Dark grass can read
+single rocks, coral heads or anything narrower than about 10 m. Dark grass can read
 too deep. It can't see the bottom past about 10 m, and leaves those areas to the
 chart underneath.
 
@@ -16,11 +16,24 @@ On the chart it:
 - shows nothing deeper than the overview chart does, when it's more than 2 km
   from any sounding;
 - keeps the overview's small islands and drying patches where it sees none;
-- is marked with a dot pattern, and with `~` in front of depths in feet;
+- takes the shoreline, docks, breakwaters and charted rocks from OpenStreetMap,
+  since the images take docks and boats for land. False land in a marina gets the
+  shallowest depth beside it, or no depth and the shallowest color where there is
+  none near;
+- smooths the depths and draws contour lines, every 2 ft up to 20 ft from zoom 15.
+  The errors are about a foot, so don't read more into a line than that;
+- puts `~` in front of depths in feet, and `<1` where it reads under a foot;
+- tints patches in up to 3.5 m that look like rock or reef brown, with the
+  chart's `+` for a rock, and writes no estimated depth on them;
 - is never used for auto-routing.
 
+Rock and reef show as patches much darker in blue light than the bottom around
+them, but no darker in red. Dense grass can look the same, so some of the marks
+are grass. In deeper channels nearly all of them would be, so none are marked
+there. Smaller rocks aren't marked either, so **no mark doesn't mean no rocks**.
+
 Where the boats have been, their own measured depths replace the estimate. Those
-have no dots, and black numbers with no `~`. They are what the sounder read,
+have black numbers with no `~`. They are what the sounder read,
 corrected for the transducer and tide, and only true along the track itself.
 
 ## Making one
@@ -61,4 +74,7 @@ Soundings show where a boat has been, so don't commit them.
 
 Point `estimated_depth_dir` on a chartplotter that has `mongo_uri`, or
 `-estimated-depth-dir` on `cmd/tileserver`, at the result. The images are
-Copernicus Sentinel data, free to use with that credit.
+Copernicus Sentinel data, free to use with that credit. The shoreline is ©
+OpenStreetMap contributors, under the ODbL. It comes from the public Overpass
+server, at most once every 25 days, and is kept in `images/shore.json`. If it can't
+be fetched the last copy is used, or none, and then land is what the images show.

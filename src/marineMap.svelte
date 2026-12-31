@@ -3754,6 +3754,20 @@
     }
   }
 
+  // What the chart server's tiles are drawn from: its rendering rules and its
+  // estimated-depth build. In every tile URL beside tileGenVersion, so a new one
+  // busts the browser cache without a web build. Empty if the server can't say.
+  let chartTileVersion = "";
+  async function loadChartTileVersion(): Promise<void> {
+    try {
+      const resp = await fetch(api("/noaa-enc/version"), { signal: AbortSignal.timeout(3000) });
+      const got = resp.ok ? (await resp.json())?.version : "";
+      if (typeof got === "string") chartTileVersion = got;
+    } catch {
+      // An older or unreachable server: tiles just keep their usual lifetime.
+    }
+  }
+
   function setupLayers() {
     // Explicit zIndex per tile layer so OpenLayers renders in declaration
     // order regardless of toggle/insert sequence. Without this, toggling a
@@ -3860,7 +3874,7 @@
     // list until a page reload; probeNoaaCache reloads the tiles once it's back.
     {
       const sharedParams = new URLSearchParams();
-      sharedParams.set("v", tileGenVersion);
+      sharedParams.set("v", [tileGenVersion, chartTileVersion].filter(Boolean).join("-"));
       if (safeDepthParam) sharedParams.set("sd", safeDepthParam);
 
       // Cap on retained features per chart-overlay vector source.
@@ -4648,7 +4662,7 @@
     // Resolve where to fetch tiles/weather (same-origin or a separate map
     // server) first, so the cache probe and every layer URL use the right base.
     await loadAppConfig();
-    await probeNoaaCache();
+    await Promise.all([probeNoaaCache(), loadChartTileVersion()]);
     setupLayers();
 
     const savedCenter = loadViewCenter();

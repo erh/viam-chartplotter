@@ -1577,8 +1577,10 @@ func (r *ENCRenderer) drawENCTile(features []*mongoFeature, z, x, y int, opts Re
 		return false
 	}
 
-	estimate := limitFarEstimate(r.estimatedTile(z, x, y), features, project)
+	estimate, limit := limitFarEstimate(r.estimatedTile(z, x, y), features, project)
 	measured := r.measuredTile(z, x, y)
+	rocks := r.rocksTile(z, x, y)
+	shore := r.shoreTile(z, x, y)
 
 	// --- area pass: a single coarsest→finest pass (features are sorted that
 	// way) so the finest cell's polygon wins per pixel. This is what makes a
@@ -1593,7 +1595,8 @@ func (r *ENCRenderer) drawENCTile(features []*mongoFeature, z, x, y int, opts Re
 		drawEstimate := func() {
 			if !estimateDrawn {
 				estimateDrawn = true
-				r.drawEstimatedDepth(dc, estimate, measured, safeDepthM, transparentLand)
+				r.drawEstimatedDepth(dc, z, x, y, shore, limit, safeDepthM, transparentLand)
+				drawRocks(dc, rocks)
 				// A shoal the overview charts and the estimate doesn't show
 				// stays on the map.
 				for _, f := range features {
@@ -1699,8 +1702,11 @@ func (r *ENCRenderer) drawENCTile(features []*mongoFeature, z, x, y int, opts Re
 		drawFeature(dc, f, passLines, project, scale, safeDepthM, bbox, z, style)
 	}
 
+	if shore != nil && !transparentLand {
+		shore.drawLines(dc, z, (tileYmax-tileYmin)/256*math.Cos(midLat*math.Pi/180), r.chartCovers(features, project))
+	}
 	if (estimate != nil || measured != nil) && z >= estDepthLabelMinZoom {
-		drawEstimatedSoundings(dc, estimate, measured, r.chartCovers(features, project))
+		drawEstimatedSoundings(dc, estimate, measured, rocks, r.chartCovers(features, project))
 	}
 
 	// --- point pass --- (scale-windowed).

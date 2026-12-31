@@ -831,7 +831,8 @@ from Mongo instead of each re-fetching GRIB.
 images and your own boats' soundings, for places where NOAA only has overview
 charts. Once on start, then every `interval_hours`, it pulls new soundings from
 Viam's cloud and, if there are any, rebuilds the depth tiles. New tiles replace
-the old ones only if they pass an accuracy check. **It's an estimate, not a
+the old ones only if they pass an accuracy check. The shoreline, docks and
+breakwaters come from OpenStreetMap. **It's an estimate, not a
 survey, and not for navigation**: see [how it works and what it can't
 see](mapdata/satdepth/README.md).
 
@@ -896,8 +897,8 @@ on a chartplotter on the same machine. It picks up new builds by itself.
 
 - It needs `python3` with `venv` (`python3-venv` on Debian and Ubuntu), and
   installs what else it needs in `dir`. One region's first build downloads its
-  images, which took about 20 minutes for the Bahamas on a 24-core machine with
-  128 GB of memory. Later ones reuse them until
+  images, and takes about 3 hours for the Bahamas on a 24-core machine with
+  128 GB of memory. Allow about 36 GB of memory for that. Later ones reuse them until
   `image_refresh_days` is up.
 - A region needs a boat to have been there: at least 500 spots in clear water
   under about 10 m, in one 110 km square.
