@@ -226,8 +226,6 @@ struct ChartScreen: View {
     /// with the remote in zoom mode. The full-screen chart only.
     @State private var zoomAdjust: Double = 0
     @State private var isZooming = false
-    /// Zoom was picked in the options dialog, which has to close first.
-    @State private var zoomNext = false
 
     /// The demo sits closer in, so the harbor fills the screen.
     private var mapZoomOffset: Double { client.isDemo ? 0 : tvZoomOffset }
@@ -494,14 +492,6 @@ struct ChartScreen: View {
             isZooming = false
             camerasBig = true
         }
-        .onChange(of: showOptions) { _, showing in
-            guard !showing, zoomNext else { return }
-            zoomNext = false
-            Task {
-                try? await Task.sleep(for: .milliseconds(400))
-                isZooming = true
-            }
-        }
         .fullScreenCover(isPresented: $isZooming) { zoomPanel }
         .fullScreenCover(item: $fullScreenCamera) { cam in
             FullScreenCameraView(camera: cam)
@@ -530,7 +520,13 @@ struct ChartScreen: View {
             }
         }
         .confirmationDialog("Options", isPresented: $showOptions) {
-            Button("Zoom") { zoomNext = true }
+            Button("Zoom") {
+                Task {
+                    // Nothing can be presented until this dialog has closed.
+                    try? await Task.sleep(for: .milliseconds(600))
+                    isZooming = true
+                }
+            }
             if zoomAdjust != 0 {
                 Button("Automatic zoom") { zoomAdjust = 0 }
             }
