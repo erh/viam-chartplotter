@@ -223,20 +223,13 @@ private struct ChartMapRepresentable: UIViewRepresentable {
             co.size = size
             co.lastZoom = -1
         }
-        let zoomedByHand = co.zoomOffset != nil && co.zoomOffset != zoomOffset
-        co.zoomOffset = zoomOffset
-        if zoomedByHand {
-            // Straight away, without the damping meant for speed changes.
+        if co.zoomOffset != zoomOffset {
+            // Zoomed by hand: straight away, without the damping meant for
+            // speed changes.
+            co.zoomOffset = zoomOffset
             co.lastZoom = -1
         }
         if isPanning {
-            if zoomedByHand {
-                // Around what they are looking at, not the boat.
-                let zoom = autoZoomLevel(sogKn: co.smoothedSog, offset: zoomOffset)
-                co.programmaticMove(map)
-                map.setRegion(
-                    region(center: map.centerCoordinate, zoom: zoom, size: size), animated: false)
-            }
             co.wasPanning = true
         } else {
             if co.wasPanning {
@@ -461,8 +454,21 @@ private struct ChartMapRepresentable: UIViewRepresentable {
         var pendingProgrammaticMoves = 0
         var lastSetCenter: CLLocationCoordinate2D?
 
+        private var lastMove = 0
+
         func programmaticMove(_ map: MKMapView) {
             pendingProgrammaticMoves += 1
+            lastMove += 1
+            // MapKit doesn't report every move, and one left pending would
+            // hide the user's next pan. All of ours are over within a second.
+            let move = lastMove
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self, weak map] in
+                guard let self, let map, self.lastMove == move,
+                    self.pendingProgrammaticMoves > 0
+                else { return }
+                self.pendingProgrammaticMoves = 0
+                self.lastSetCenter = map.centerCoordinate
+            }
         }
 
         func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {

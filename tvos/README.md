@@ -38,7 +38,7 @@ deliberate: it then waits for a pick instead of auto-connecting.
 ## Cameras or chart
 
 Stationary, the cameras fill the screen with the chart beside them; under
-way, the chart fills it with camera thumbnails. It goes by averaged SOG,
+way, the chart fills it with camera thumbnails. It goes by the median SOG,
 since GPS speed jumps around at anchor: under way at 1 kn or more over
 10 s, stationary under 0.5 kn over 30 s. Play/Pause overrides that until
 the next change; a chart opened on a stopped boat goes back to the cameras

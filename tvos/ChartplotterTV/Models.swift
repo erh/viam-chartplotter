@@ -174,9 +174,9 @@ struct SpeedAverager {
     }
 }
 
-/// Whether the boat is under way, from averaged SOG. GPS speed at anchor
+/// Whether the boat is under way, from the median SOG. GPS speed at anchor
 /// jumps past 1 kn for a second at a time, so single readings decide nothing:
-/// under way is a 10 s average of 1 kn or more, stopped a 30 s average under
+/// under way is a 10 s median of 1 kn or more, stopped a 30 s median under
 /// 0.5 kn, and anything between keeps the last answer.
 struct MotionDetector {
     /// Nil until it can tell: at once for a slow first reading, otherwise
@@ -195,22 +195,23 @@ struct MotionDetector {
         case nil:
             if readings.count == 1, sogKn < 0.5 {
                 isMoving = false
-            } else if let average = average(over: 10, to: now) {
-                isMoving = average >= 1
+            } else if let typical = median(over: 10, to: now) {
+                isMoving = typical >= 1
             }
         case false?:
-            if let average = average(over: 10, to: now), average >= 1 { isMoving = true }
+            if let typical = median(over: 10, to: now), typical >= 1 { isMoving = true }
         case true?:
-            if let average = average(over: 30, to: now), average < 0.5 { isMoving = false }
+            if let typical = median(over: 30, to: now), typical < 0.5 { isMoving = false }
         }
     }
 
     /// Nil until the readings reach back that far, give or take a poll.
-    private func average(over seconds: TimeInterval, to now: Date) -> Double? {
+    private func median(over seconds: TimeInterval, to now: Date) -> Double? {
         guard let first = readings.first, now.timeIntervalSince(first.at) >= seconds - 2 else {
             return nil
         }
         let recent = readings.filter { now.timeIntervalSince($0.at) <= seconds }
-        return recent.map(\.sogKn).reduce(0, +) / Double(recent.count)
+            .map(\.sogKn).sorted()
+        return recent[recent.count / 2]
     }
 }
