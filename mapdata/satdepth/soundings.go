@@ -67,7 +67,8 @@ var hourZero = time.Date(2025, 12, 1, 0, 0, 0, 0, time.UTC)
 
 // dayIndex says where a boat was each day, so only days in a region are fetched.
 type dayIndex struct {
-	Through string                `json:"through"` // the last day looked at
+	Since   string                `json:"since"`   // the first day looked at
+	Through string                `json:"through"` // the last one
 	Days    map[string]*dayRecord `json:"days"`
 }
 
@@ -111,6 +112,10 @@ func FetchSoundings(ctx context.Context, q Querier, b *Boat, boxes []Box, root s
 
 	today := now.UTC().Truncate(24 * time.Hour)
 	from := b.Since.UTC().Truncate(24 * time.Hour)
+	first := from.Format(dayFormat)
+	if index.Since == "" || first < index.Since {
+		index.Since, index.Through = first, ""
+	}
 	if through, err := time.Parse(dayFormat, index.Through); err == nil && through.AddDate(0, 0, -settleDays).After(from) {
 		from = through.AddDate(0, 0, -settleDays)
 	}
@@ -133,10 +138,17 @@ func FetchSoundings(ctx context.Context, q Querier, b *Boat, boxes []Box, root s
 			last = today
 		}
 		index.Through = last.Format(dayFormat)
-		if err := save(); err != nil {
-			return 0, err
+		if len(index.Days) > 0 {
+			if err := save(); err != nil {
+				return 0, err
+			}
 		}
 		from = to
+	}
+	// A key that can't read the boat's data gets no rows rather than an error.
+	if len(index.Days) == 0 {
+		return 0, fmt.Errorf("found no positions from %q since %s: check movement_sensor, and that the API key can read this boat's data",
+			b.MovementSensor, index.Since)
 	}
 
 	var days []string

@@ -123,6 +123,30 @@ func TestFetchSoundings(t *testing.T) {
 	test.That(t, cloud.queries, test.ShouldResemble, []string{"index 2026-04-21", "gps 2026-05-01", "depth 2026-05-01"})
 }
 
+func TestFetchSoundingsWithoutAccess(t *testing.T) {
+	cloud := &fakeCloud{}
+	boat := &Boat{Name: "b", OrgID: "org", MachineID: "id", MovementSensor: "gps", DepthSensor: "depth", DepthKey: "Depth",
+		Since: time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)}
+	root, now := t.TempDir(), time.Date(2026, 5, 5, 12, 0, 0, 0, time.UTC)
+	fetch := func() (int, error) {
+		return FetchSoundings(context.Background(), cloud, boat, []Box{knownRegions["bahamas"]}, root, now, logging.NewTestLogger(t))
+	}
+	_, err := fetch()
+	test.That(t, err, test.ShouldNotBeNil)
+
+	// With a key that works, it still looks all the way back.
+	cloud.days = map[string]bool{"2026-03-10": true, "2026-04-02": true}
+	n, err := fetch()
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, n, test.ShouldEqual, 1)
+
+	// And so it does when asked for days from before the first it looked at.
+	boat.Since = time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	n, err = fetch()
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, n, test.ShouldEqual, 1)
+}
+
 func TestRegions(t *testing.T) {
 	test.That(t, (&Region{Name: "Bahamas"}).Validate(), test.ShouldBeNil)
 	test.That(t, (&Region{Name: "here"}).Validate(), test.ShouldNotBeNil)

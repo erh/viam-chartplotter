@@ -239,6 +239,9 @@ func (d *depthSync) runOnce(ctx context.Context) error {
 	d.boatErrors = failed
 	d.mu.Unlock()
 
+	if len(failed) == len(d.cfg.Boats) {
+		return errors.New("couldn't get soundings from any boat, so left the depths as they are; see boatErrors")
+	}
 	d.setDoing("building")
 	made, err := d.builder.Build(ctx, time.Now())
 	if err != nil {
