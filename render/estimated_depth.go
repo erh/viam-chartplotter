@@ -41,10 +41,10 @@ const (
 	estDepthLand   = 253
 	estDepthNoData = 255 // 254 is where the bottom can't be seen
 
-	// estDepthOverviewScale is the compilation scale a chart has to be coarser
-	// than for the estimate to paint over it. NOAA's coastal cells go up to
-	// about 1:350,000. US3FL30M, at 1:466,940, is one flat area west of Andros.
-	estDepthOverviewScale = 400000
+	// estDepthOverviewScale is the compilation scale from which the estimate
+	// paints over a chart. NOAA's 1:350,000 cells show the whole bank west of
+	// Andros as one flat area; its next more detailed ones are about 1:80,000.
+	estDepthOverviewScale = 350000
 
 	estDepthMaxNativeZoom = 20
 	estDepthLabelMinZoom  = 13

@@ -11,7 +11,7 @@ chart underneath.
 
 On the chart it:
 
-- paints over overview charts (coarser than 1:400,000) and under every more
+- paints over overview charts (1:350,000 or coarser) and under every more
   detailed one, so NOAA wins wherever it has detail;
 - shows nothing deeper than the overview chart does, when it's more than 2 km
   from any sounding;
