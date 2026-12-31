@@ -5,6 +5,8 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -293,6 +295,13 @@ func TestEstimatedDepthCacheKey(t *testing.T) {
 	test.That(t, r.SetEstimatedDepthDir(dir), test.ShouldBeNil)
 	test.That(t, a, test.ShouldNotEqual, plain)
 	test.That(t, key(r), test.ShouldNotEqual, a)
+
+	mux := http.NewServeMux()
+	NewENCHandlers(r, nil, nil, 6).Register(mux)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/noaa-enc/version", nil))
+	test.That(t, w.Code, test.ShouldEqual, http.StatusOK)
+	test.That(t, w.Body.String(), test.ShouldContainSubstring, key(r))
 }
 
 func TestEstimatedDepthPicksUpNewBuild(t *testing.T) {
