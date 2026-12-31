@@ -42,6 +42,7 @@ SHORE, WET = 251, 252  # land on OpenStreetMap, and water there that looks like 
 DOCK_M = 30         # docks, boats and surf can look like land this far from the shore
 FILL_M = 60         # how far to carry a depth into water that looks like land
 BASIN_M = 80        # half the width of the biggest gap that closes a basin
+UNSEEN_M = 100      # NOAA's overview shows false land this near the shore, so say it's water
 OVERPASS = "https://overpass-api.de/api/interpreter"
 SHORE_FOR_S = 25 * 86400  # how long to use OpenStreetMap's shoreline before fetching it again
 
@@ -235,7 +236,8 @@ def fit_shore(code, tr, crs, shore):
     """Settle what is land by OpenStreetMap's shoreline. The image takes docks,
     boats and surf for land, so next to the shore and in basins its land is water,
     as deep as the shallowest water by it. Land it sees farther out may be a rock
-    that isn't on the map, and stays."""
+    that isn't on the map, and stays. Water by the shore whose bottom can't be seen
+    is marked as water too."""
     px = tr[0]
     lon0, lat0 = transform(crs, "EPSG:4326", [tr[2], tr[2] + SIZE * px] * 2,
                            [tr[5]] * 2 + [tr[5] + SIZE * tr[4]] * 2)
@@ -270,6 +272,9 @@ def fit_shore(code, tr, crs, shore):
     out[fake] = WET
     fill = fake & (far * px <= FILL_M)
     out[fill] = low[near[0][fill], near[1][fill]]
+    # Dark bottom looks deep, and the image has small gaps.
+    gap = (code == NODATA) & (distance_transform_edt(code == NODATA) * px <= FILL_M)
+    out[((code == DEEP) | gap) & ~land & (basin | (to_solid <= UNSEEN_M))] = WET
     out[land & (code != NODATA)] = SHORE
     return out
 
@@ -379,9 +384,12 @@ def fetch_images(names, out, years, newer_than):
     for t in names:
         path = out / f"{t}.npz"
         if path.exists():
-            if path.stat().st_mtime < newer_than:
+            if round(float(np.load(path)["tr"][0])) != 109800 // SIZE:  # from before the images were 10 m
+                path.unlink()
+            elif path.stat().st_mtime < newer_than:
                 images(t, out, years)
-            return path
+            if path.exists():
+                return path
     if (out / f"{names[0]}.none").exists():
         return None
     for t in names:
@@ -395,9 +403,9 @@ def fetch_all(regions, out, years, newer_than):
     """Each region's image files. A tile in two regions goes to the first."""
     out.mkdir(parents=True, exist_ok=True)
     wanted = [(i, names) for i, region in enumerate(regions) for names in region_tiles(region)]
-    # One tile's scenes take several GB.
+    # One tile's scenes take nearly 30 GB.
     ram = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
-    workers = int(min(4, max(1, ram // 24e9)))
+    workers = int(min(4, max(1, ram // 36e9)))
     paths, seen = [[] for _ in regions], set()
     with ProcessPoolExecutor(workers, max_tasks_per_child=1) as ex:
         jobs = [(i, ex.submit(fetch_images, names, out, years, newer_than)) for i, names in wanted]
