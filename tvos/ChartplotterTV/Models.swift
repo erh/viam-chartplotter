@@ -174,28 +174,43 @@ struct SpeedAverager {
     }
 }
 
-/// Whether the boat is under way, from SOG readings. Starting takes 10 s at
-/// 1 kn or more and stopping a full minute under 0.5 kn, so GPS jitter,
-/// swinging at anchor or a pause while docking doesn't flip the screen.
+/// Whether the boat is under way, from averaged SOG. GPS speed at anchor
+/// jumps past 1 kn for a second at a time, so single readings decide nothing:
+/// under way is a 10 s average of 1 kn or more, stopped a 30 s average under
+/// 0.5 kn, and anything between keeps the last answer.
 struct MotionDetector {
-    /// Nil until the first reading.
+    /// Nil until it can tell: at once for a slow first reading, otherwise
+    /// after 10 s.
     private(set) var isMoving: Bool?
-    private var changingSince: Date?
+    private var readings: [(at: Date, sogKn: Double)] = []
 
     mutating func add(_ sogKn: Double, at now: Date = Date()) {
-        guard let moving = isMoving else {
-            isMoving = sogKn >= 1
-            return
+        // Readings from before a dropout say nothing about now.
+        if let last = readings.last, now.timeIntervalSince(last.at) > 10 {
+            readings = []
         }
-        guard moving ? sogKn < 0.5 : sogKn >= 1 else {
-            changingSince = nil
-            return
+        readings.append((now, sogKn))
+        readings.removeAll { now.timeIntervalSince($0.at) > 30 }
+        switch isMoving {
+        case nil:
+            if readings.count == 1, sogKn < 0.5 {
+                isMoving = false
+            } else if let average = average(over: 10, to: now) {
+                isMoving = average >= 1
+            }
+        case false?:
+            if let average = average(over: 10, to: now), average >= 1 { isMoving = true }
+        case true?:
+            if let average = average(over: 30, to: now), average < 0.5 { isMoving = false }
         }
-        let since = changingSince ?? now
-        changingSince = since
-        if now.timeIntervalSince(since) >= (moving ? 60 : 10) {
-            isMoving = !moving
-            changingSince = nil
+    }
+
+    /// Nil until the readings reach back that far, give or take a poll.
+    private func average(over seconds: TimeInterval, to now: Date) -> Double? {
+        guard let first = readings.first, now.timeIntervalSince(first.at) >= seconds - 2 else {
+            return nil
         }
+        let recent = readings.filter { now.timeIntervalSince($0.at) <= seconds }
+        return recent.map(\.sogKn).reduce(0, +) / Double(recent.count)
     }
 }

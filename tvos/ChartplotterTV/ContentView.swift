@@ -201,9 +201,11 @@ struct ChartScreen: View {
 
     @State private var fullScreenCamera: CameraID?
     @State private var isPanning = false
+    @State private var lastPan: Date?
     /// Cameras-big mode: cameras fill the screen, the chart shrinks to
     /// a corner inset. Follows the boat's motion (see wantsCameras);
-    /// Play/Pause toggles it and Menu exits, until the motion changes.
+    /// Play/Pause toggles it and Menu exits, until the motion changes or
+    /// the chart has been left up a while on a stopped boat.
     @State private var camerasBig = false
     /// The last automatic choice, so each change of motion is applied once
     /// and doesn't fight a choice made with the remote.
@@ -225,12 +227,35 @@ struct ChartScreen: View {
 
     /// The layout the boat's motion calls for: cameras when stationary, the
     /// chart with camera thumbnails under way. Nil while there is nothing to
-    /// go on, no cameras, or someone is panning the chart.
+    /// go on, or no cameras.
     private var wantsCameras: Bool? {
-        guard !isPanning, let moving = client.motion.isMoving,
-            !(client.info?.cameras ?? []).isEmpty
+        guard let moving = client.motion.isMoving, !(client.info?.cameras ?? []).isEmpty
         else { return nil }
         return !moving
+    }
+
+    /// Follow a change of motion, unless someone is panning the chart; then
+    /// it waits until they stop.
+    private func applyMotionLayout() {
+        guard !isPanning, let wants = wantsCameras, wants != autoCameras else { return }
+        autoCameras = wants
+        camerasBig = wants
+    }
+
+    /// A chart opened or panned by hand on a stopped boat goes back to the
+    /// cameras after this long untouched.
+    private static let chartTimeout: Duration = .seconds(300)
+
+    private struct ChartVisit: Equatable {
+        let onStoppedBoat: Bool
+        let lastPan: Date?
+        let isPanning: Bool
+    }
+
+    private var chartVisit: ChartVisit {
+        ChartVisit(
+            onStoppedBoat: wantsCameras == true && !camerasBig,
+            lastPan: lastPan, isPanning: isPanning)
     }
 
     private var chartHasOwnCell: Bool {
@@ -260,7 +285,12 @@ struct ChartScreen: View {
                     state: client.state, route: client.route,
                     track: client.track, anchor: client.anchor, zoomOffset: mapZoomOffset,
                     allowsZoom: !client.isDemo,
-                    isPanning: $isPanning
+                    isPanning: Binding(
+                        get: { isPanning },
+                        set: {
+                            isPanning = $0
+                            lastPan = Date()
+                        })
                 )
                 .ignoresSafeArea()
             }
@@ -407,10 +437,14 @@ struct ChartScreen: View {
                 .allowsHitTesting(false)
             }
         }
-        .onChange(of: wantsCameras, initial: true) { _, wants in
-            guard let wants, wants != autoCameras else { return }
-            autoCameras = wants
-            camerasBig = wants
+        .onChange(of: wantsCameras, initial: true) { applyMotionLayout() }
+        .onChange(of: isPanning) { applyMotionLayout() }
+        .task(id: chartVisit) {
+            guard chartVisit.onStoppedBoat else { return }
+            try? await Task.sleep(for: Self.chartTimeout)
+            guard !Task.isCancelled else { return }
+            isPanning = false
+            camerasBig = true
         }
         .fullScreenCover(item: $fullScreenCamera) { cam in
             FullScreenCameraView(camera: cam)
