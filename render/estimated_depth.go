@@ -293,9 +293,7 @@ func drawRocks(dc *gg.Context, rocks *image.Gray) {
 func estimatedDepthFill(depthM, safeDepthM float64) color.RGBA {
 	safe := math.Max(safeDepthM, s52ShallowContourM)
 	switch {
-	case depthM < 0.5:
-		return s52DEPIT
-	case depthM < safe:
+	case depthM < safe: // 0 too: the images show land where it dries, and this isn't that
 		return s52DEPVS
 	case depthM < 2*safe:
 		return s52DEPMS
@@ -360,7 +358,11 @@ func drawEstimatedSoundings(dc *gg.Context, g, m, rocks *image.Gray, covered fun
 				}
 			}
 			if !land && shoalest <= estDepthMaxDM && !covered(float64(cx), float64(cy)) {
-				estimated = append(estimated, number{cx, cy, shoalest, fmt.Sprintf("~%d", depthFeet(shoalest)), s52SNDG1})
+				text := fmt.Sprintf("~%d", depthFeet(shoalest))
+				if text == "~0" {
+					text = "<1"
+				}
+				estimated = append(estimated, number{cx, cy, shoalest, text, s52SNDG1})
 			}
 		}
 	}

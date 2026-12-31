@@ -831,7 +831,8 @@ from Mongo instead of each re-fetching GRIB.
 images and your own boats' soundings, for places where NOAA only has overview
 charts. Once on start, then every `interval_hours`, it pulls new soundings from
 Viam's cloud and, if there are any, rebuilds the depth tiles. New tiles replace
-the old ones only if they pass an accuracy check. **It's an estimate, not a
+the old ones only if they pass an accuracy check. The shoreline, docks and
+breakwaters come from OpenStreetMap. **It's an estimate, not a
 survey, and not for navigation**: see [how it works and what it can't
 see](mapdata/satdepth/README.md).
 
