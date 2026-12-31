@@ -37,14 +37,16 @@ import (
 //
 // A rocks/ directory is a third, with 0 where the bottom looks like rock or reef.
 //
+// A shore/ directory holds OpenStreetMap's shoreline, as {z}/{x}/{y}.json.
+//
 // It is an estimate, not a survey. It only paints over overview charts, any more
-// detailed chart covers it, it is marked with dots and "~" depths, and nothing
-// but the renderer reads it: auto-routing does not.
+// detailed chart covers it, its depths are marked with "~", and nothing but the
+// renderer reads it: auto-routing does not.
 const (
 	estDepthMaxDM  = 200 // 20 m or more, for a measured depth
 	estDepthFar    = 101 // from here up, an estimate more than 2 km from any sounding
 	estDepthLand   = 253
-	estDepthNoData = 255 // 254 is where the bottom can't be seen, and 252 estDepthShore
+	estDepthNoData = 255 // 254 is where the bottom can't be seen; for 251 and 252 see estimated_shore.go
 
 	// estDepthRulesVersion goes up when tiles drawn from the same build change.
 	estDepthRulesVersion = 2
@@ -71,6 +73,7 @@ type estimatedDepth struct {
 	depthPyramid
 	measured *depthPyramid // the boats' own soundings, in the same format; may be nil
 	rocks    *depthPyramid // 0 where the bottom looks like rock; may be nil
+	shore    *depthPyramid // OpenStreetMap's shoreline; may be nil
 	version  string
 	missed   sync.Map // feature id -> bool, see estimateMisses
 }
@@ -114,6 +117,11 @@ func openEstimatedDepth(dir string) (*estimatedDepth, error) {
 	}
 	if m := filepath.Join(dir, "rocks"); dirExists(m) {
 		if d.rocks, err = openDepthPyramid(m); err != nil {
+			return nil, err
+		}
+	}
+	if m := filepath.Join(dir, "shore"); dirExists(m) {
+		if d.shore, err = openDepthPyramid(m); err != nil {
 			return nil, err
 		}
 	}
@@ -228,34 +236,13 @@ func (d *depthPyramid) tile(z, x, y int) (*image.Gray, error) {
 	return out, nil
 }
 
-// drawEstimatedDepth paints the estimate for a tile's area pass.
-func (r *ENCRenderer) drawEstimatedDepth(dc *gg.Context, g, m *image.Gray, safeDepthM float64, transparentLand bool) {
-	for py := range 256 {
-		for px := range 256 {
-			v := depthCode(g, px, py)
-			if d := depthCode(m, px, py); d <= estDepthMaxDM {
-				dc.SetColor(estimatedDepthFill(float64(d)/10, safeDepthM))
-				dc.SetPixel(px, py)
-				continue
-			}
-			est, ok := estimateDM(v)
-			switch {
-			case v == estDepthLand:
-				if transparentLand {
-					continue
-				}
-				dc.SetColor(s52LANDA)
-			case v == estDepthShore && !(px%8 == 4 && py%8 == 4):
-				dc.SetColor(s52DEPVS)
-			case !ok && v != estDepthShore:
-				continue
-			case px%8 == 4 && py%8 == 4:
-				dc.SetColor(s52DEPCN) // the dots that mark an estimate
-			default:
-				dc.SetColor(estimatedDepthFill(float64(est)/10, safeDepthM))
-			}
-			dc.SetPixel(px, py)
-		}
+// drawEstimatedDepth paints the estimate and the shoreline for a tile's area pass.
+func (r *ENCRenderer) drawEstimatedDepth(dc *gg.Context, z, x, y int, shore *shoreTile, limit []uint8, safeDepthM float64, transparentLand bool) {
+	if f := r.depthField(z, x, y); f != nil {
+		f.draw(dc, z, limit, safeDepthM, transparentLand)
+	}
+	if !transparentLand {
+		shore.drawLand(dc)
 	}
 }
 
@@ -369,7 +356,7 @@ func drawEstimatedSoundings(dc *gg.Context, g, m, rocks *image.Gray, covered fun
 					if d, ok := estimateDM(v); ok {
 						shoalest = min(shoalest, d)
 					}
-					land = land || v == estDepthLand || depthCode(rocks, px, py) == 0
+					land = land || v == estDepthLand || v == estDepthShoreLand || depthCode(rocks, px, py) == 0
 				}
 			}
 			if !land && shoalest <= estDepthMaxDM && !covered(float64(cx), float64(cy)) {
@@ -419,7 +406,11 @@ func (r *ENCRenderer) rocksTile(z, x, y int) *image.Gray {
 	if d == nil || d.rocks == nil || z < estDepthRocksMinZoom {
 		return nil
 	}
-	return r.depthTile(d.rocks, z, x, y)
+	g, err := d.smoothRocks(z, x, y)
+	if err != nil && r.logger != nil {
+		r.logger.Warnf("%v", err)
+	}
+	return g
 }
 
 func (r *ENCRenderer) depthTile(d *depthPyramid, z, x, y int) *image.Gray {
@@ -525,7 +516,7 @@ func (r *ENCRenderer) findMissed(d *estimatedDepth, f *mongoFeature) bool {
 			for py := max(y0, ty*256); py <= min(y1, ty*256+255); py++ {
 				for px := max(x0, tx*256); px <= min(x1, tx*256+255); px++ {
 					v := g.Pix[(py-ty*256)*g.Stride+px-tx*256]
-					if dm, ok := estimateDM(v); (ok && dm <= estDepthShoalDM) || v == estDepthLand {
+					if dm, ok := estimateDM(v); (ok && dm <= estDepthShoalDM) || v == estDepthLand || v == estDepthShoreLand {
 						seen++
 					}
 				}
@@ -550,9 +541,11 @@ func estimateDM(code uint8) (dm uint8, ok bool) {
 // limitFarEstimate caps estimates far from any sounding at the deepest the
 // overview chart says the area gets, as neither can be checked there. The most
 // detailed overview wins, and a drying area stays at zero.
-func limitFarEstimate(g *image.Gray, features []*mongoFeature, project func(lon, lat float64) (float64, float64)) *image.Gray {
-	if g == nil || !slices.ContainsFunc(g.Pix, func(v uint8) bool { return v >= estDepthFar && v < 2*estDepthFar }) {
-		return g
+// It returns the limit at each pixel too, or nil where there is none.
+func limitFarEstimate(g *image.Gray, features []*mongoFeature, project func(lon, lat float64) (float64, float64)) (*image.Gray, []uint8) {
+	isFar := func(v uint8) bool { return v >= estDepthFar && v < 2*estDepthFar }
+	if g == nil || !slices.ContainsFunc(g.Pix, isFar) {
+		return g, nil
 	}
 	limit := bytes.Repeat([]byte{estDepthNoData}, 256*256)
 	for _, f := range features {
@@ -570,7 +563,7 @@ func limitFarEstimate(g *image.Gray, features []*mongoFeature, project func(lon,
 		mask.Fill()
 		img, ok := mask.Image().(*image.RGBA)
 		if !ok {
-			return g
+			return g, nil
 		}
 		dm := uint8(max(0, min(estDepthNoData, deepest*10)))
 		for i := range limit {
@@ -585,6 +578,9 @@ func limitFarEstimate(g *image.Gray, features []*mongoFeature, project func(lon,
 		if d, ok := estimateDM(v); ok && v >= estDepthFar && d > limit[i] {
 			out.Pix[i] = limit[i] + estDepthFar
 		}
+		if !isFar(v) {
+			limit[i] = estDepthNoData
+		}
 	}
-	return out
+	return out, limit
 }

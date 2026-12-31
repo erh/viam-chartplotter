@@ -1,214 +1,167 @@
 package render
 
 import (
-	"context"
-	"image"
+	"encoding/json"
+	"fmt"
 	"math"
-	"time"
+	"os"
+	"path/filepath"
+	"strconv"
 
-	"go.mongodb.org/mongo-driver/bson"
-	"go.mongodb.org/mongo-driver/mongo/options"
+	"github.com/fogleman/gg"
 )
 
-// The satellite images have 10 m pixels, so docks and boats make a marina basin
-// look like land. OpenStreetMap's shoreline is drawn much finer, so where it says
-// a spot is water in a basin, the estimate's land there becomes estDepthShore:
-// water of unknown depth, painted as the shallowest. Only sheltered water counts.
-// In the open, land that OpenStreetMap lacks may be a real rock and stays.
 const (
-	estDepthShore = 252
+	estDepthShoreLand = 251 // land on OpenStreetMap, which the shoreline draws
+	estDepthWet       = 252 // water of unknown depth, that looks like land in the images
 
-	estShoreMinZoom = 13
-	estShoreRays    = 16
-	estShoreMinHits = 9   // rays that must reach a shore for a spot to be in a basin
-	estShoreReachM  = 250 // how far they look
-	estShoreBlock   = 2   // pixels
-	estShoreTimeout = 5 * time.Second
+	estDockWidthM = 3
+	estRockArm    = 3
 )
 
-// shoreSegment is a piece of shoreline in tile pixels, with land on its left as
-// seen on the map.
-type shoreSegment struct{ ax, ay, bx, by float64 }
-
-// basinTile returns the estimate with land in sheltered water marked as water.
-func (r *ENCRenderer) basinTile(g *image.Gray, z int, minLon, minLat, maxLon, maxLat float64,
-	project func(lon, lat float64) (float64, float64),
-) *image.Gray {
-	if g == nil || r.osm == nil || r.osm.Overview == nil || z < estShoreMinZoom || !hasBasinCandidate(g) {
-		return g
-	}
-	padLat := estShoreReachM / 111000.0
-	padLon := padLat / math.Cos((minLat+maxLat)/2*math.Pi/180)
-	lines, err := r.shorelines(minLon-padLon, minLat-padLat, maxLon+padLon, maxLat+padLat)
-	if err != nil {
-		if r.logger != nil {
-			r.logger.Warnf("estimated depth: shoreline: %v", err)
-		}
-		return g
-	}
-	reach := padLat / (maxLat - minLat) * 256
-	return markBasins(g, shoreSegments(lines, project, reach), reach)
+// shoreTile is OpenStreetMap's shoreline in one map tile, much finer than the
+// satellite's 10 m pixels. Points are pixels of a 256-pixel tile, and shapes run a
+// little past its edges.
+type shoreTile struct {
+	Land  [][][2]float64 `json:"land"`
+	Docks [][][2]float64 `json:"docks"` // closed
+	Walls [][][2]float64 `json:"walls"` // lines
+	Rocks [][2]float64   `json:"rocks"`
 }
 
-func basinCandidate(v uint8) bool {
-	_, ok := estimateDM(v)
-	return !ok
-}
-
-func hasBasinCandidate(g *image.Gray) bool {
-	for _, v := range g.Pix {
-		if basinCandidate(v) {
-			return true
-		}
+// shoreTile returns the shoreline in a tile's own pixels, or nil if there is none.
+func (r *ENCRenderer) shoreTile(z, x, y int) *shoreTile {
+	d := r.estDepth.current()
+	if d == nil || d.shore == nil || z < estShoreMinZoom {
+		return nil
 	}
-	return false
+	t, err := d.shore.shoreTile(z, x, y)
+	if err != nil && r.logger != nil {
+		r.logger.Warnf("%v", err)
+	}
+	return t
 }
 
-// shorelines returns OpenStreetMap's shorelines in a box, as [lon, lat] lines
-// with land on the left.
-func (r *ENCRenderer) shorelines(minLon, minLat, maxLon, maxLat float64) ([][][]float64, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), estShoreTimeout)
-	defer cancel()
-	cur, err := r.osm.Overview.Find(ctx, bson.M{
-		"class":        "water",
-		"tags.natural": "coastline",
-		"geometry": bson.M{"$geoIntersects": bson.M{"$geometry": bson.M{
-			"type": "Polygon",
-			"coordinates": [][][]float64{{
-				{minLon, minLat}, {maxLon, minLat}, {maxLon, maxLat}, {minLon, maxLat}, {minLon, minLat},
-			}},
-		}}},
-	}, options.Find().SetProjection(bson.M{"geometry": 1}))
+func (d *depthPyramid) shoreTile(z, x, y int) (*shoreTile, error) {
+	shift := max(z-d.maxZoom, 0)
+	name := filepath.Join(d.dir, strconv.Itoa(z-shift), strconv.Itoa(x>>shift), strconv.Itoa(y>>shift)+".json")
+	raw, err := os.ReadFile(name)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	defer cur.Close(ctx)
-	var lines [][][]float64
-	for cur.Next(ctx) {
-		var doc struct {
-			Geometry struct {
-				Type        string        `bson:"type"`
-				Coordinates bson.RawValue `bson:"coordinates"`
-			} `bson:"geometry"`
-		}
-		if err := cur.Decode(&doc); err != nil {
-			return nil, err
-		}
-		switch doc.Geometry.Type {
-		case "LineString":
-			var line [][]float64
-			if err := doc.Geometry.Coordinates.Unmarshal(&line); err != nil {
-				return nil, err
-			}
-			lines = append(lines, line)
-		case "Polygon":
-			var rings [][][]float64
-			if err := doc.Geometry.Coordinates.Unmarshal(&rings); err != nil {
-				return nil, err
-			}
-			if len(rings) > 0 {
-				lines = append(lines, landOnLeft(rings[0]))
-			}
+	var t shoreTile
+	if err := json.Unmarshal(raw, &t); err != nil {
+		return nil, fmt.Errorf("estimated depth %s: %w", name, err)
+	}
+	n := float64(int(1) << shift)
+	dx, dy := float64(x-x>>shift<<shift)*256, float64(y-y>>shift<<shift)*256
+	move := func(line [][2]float64) {
+		for i, p := range line {
+			line[i] = [2]float64{p[0]*n - dx, p[1]*n - dy}
 		}
 	}
-	return lines, cur.Err()
+	for _, lines := range [][][][2]float64{t.Land, t.Docks, t.Walls} {
+		for _, line := range lines {
+			move(line)
+		}
+	}
+	move(t.Rocks)
+	return &t, nil
 }
 
-// landOnLeft turns an island's ring counterclockwise.
-func landOnLeft(ring [][]float64) [][]float64 {
-	area := 0.0
-	for i := 1; i < len(ring); i++ {
-		area += ring[i-1][0]*ring[i][1] - ring[i][0]*ring[i-1][1]
+func tracePixels(dc *gg.Context, line [][2]float64) {
+	dc.ClearPath()
+	for i, p := range line {
+		if i == 0 {
+			dc.MoveTo(p[0], p[1])
+		} else {
+			dc.LineTo(p[0], p[1])
+		}
 	}
-	if area >= 0 {
-		return ring
-	}
-	out := make([][]float64, len(ring))
-	for i, c := range ring {
-		out[len(ring)-1-i] = c
-	}
-	return out
 }
 
-func shoreSegments(lines [][][]float64, project func(lon, lat float64) (float64, float64), reach float64) []shoreSegment {
-	lo, hi := -reach, 256+reach
-	var out []shoreSegment
-	for _, line := range lines {
-		for i := 1; i < len(line); i++ {
-			ax, ay := project(line[i-1][0], line[i-1][1])
-			bx, by := project(line[i][0], line[i][1])
-			if max(ax, bx) < lo || min(ax, bx) > hi || max(ay, by) < lo || min(ay, by) > hi {
+// drawLand fills the islands.
+func (t *shoreTile) drawLand(dc *gg.Context) {
+	if t == nil {
+		return
+	}
+	dc.SetColor(s52LANDA)
+	for _, ring := range t.Land {
+		tracePixels(dc, ring)
+		dc.Fill()
+	}
+}
+
+// drawLines outlines the islands and draws docks, breakwaters and rocks, except
+// where covered says a more detailed chart owns the spot.
+func (t *shoreTile) drawLines(dc *gg.Context, z int, metresPerPixel float64, covered func(px, py float64) bool) {
+	if t == nil || z < estCoastMinZoom {
+		return
+	}
+	inTile := func(p [2]float64) bool { return p[0] >= 0 && p[1] >= 0 && p[0] < 256 && p[1] < 256 }
+	hidden := func(p [2]float64) bool { return inTile(p) && covered(p[0], p[1]) }
+	outside := func(a, b [2]float64) bool {
+		const edge = 8
+		return max(a[0], b[0]) < -edge || max(a[1], b[1]) < -edge || min(a[0], b[0]) > 256+edge || min(a[1], b[1]) > 256+edge
+	}
+	dc.SetLineWidth(1)
+	dc.SetColor(s52CSTLN)
+	for _, ring := range t.Land {
+		dc.ClearPath()
+		pen := false
+		for i := range ring {
+			a, b := ring[i], ring[(i+1)%len(ring)]
+			if outside(a, b) || hidden(a) || hidden(b) {
+				pen = false
 				continue
 			}
-			out = append(out, shoreSegment{ax, ay, bx, by})
+			if !pen {
+				dc.MoveTo(a[0], a[1])
+				pen = true
+			}
+			dc.LineTo(b[0], b[1])
 		}
+		dc.Stroke()
 	}
-	return out
-}
-
-func markBasins(g *image.Gray, shore []shoreSegment, reach float64) *image.Gray {
-	if len(shore) < 2 {
-		return g
+	if z < estDockMinZoom {
+		return
 	}
-	out := image.NewGray(g.Rect)
-	copy(out.Pix, g.Pix)
-	for y0 := 0; y0 < 256; y0 += estShoreBlock {
-		for x0 := 0; x0 < 256; x0 += estShoreBlock {
-			candidate := false
-			for py := y0; py < y0+estShoreBlock; py++ {
-				for px := x0; px < x0+estShoreBlock; px++ {
-					candidate = candidate || basinCandidate(depthCode(g, px, py))
-				}
-			}
-			if !candidate || !inBasin(shore, float64(x0)+estShoreBlock/2.0, float64(y0)+estShoreBlock/2.0, reach) {
-				continue
-			}
-			for py := y0; py < y0+estShoreBlock; py++ {
-				for px := x0; px < x0+estShoreBlock; px++ {
-					if basinCandidate(depthCode(g, px, py)) {
-						out.Pix[py*out.Stride+px] = estDepthShore
-					}
-				}
-			}
+	width := math.Max(1, estDockWidthM/metresPerPixel)
+	for _, line := range t.Walls {
+		if hidden(line[0]) {
+			continue
 		}
+		tracePixels(dc, line)
+		dc.SetLineWidth(width + 1.6)
+		dc.SetColor(s52CSTLN)
+		dc.StrokePreserve()
+		dc.SetLineWidth(width)
+		dc.SetColor(s52LANDA)
+		dc.Stroke()
 	}
-	return out
-}
-
-// inBasin reports whether a spot is water with shore most of the way around it.
-// It looks in every direction for the nearest shore. One that shows its land side
-// means the spot itself is on land.
-func inBasin(shore []shoreSegment, x, y, reach float64) bool {
-	hits, misses := 0, 0
-	for i := range estShoreRays {
-		// Off the axes, so a ray doesn't run along a square dock.
-		sin, cos := math.Sincos((float64(i) + 0.37) * 2 * math.Pi / estShoreRays)
-		nearest, water := reach, false
-		for _, s := range shore {
-			// How far each end is from the ray, and then how far along it they cross.
-			da := (s.ay-y)*cos - (s.ax-x)*sin
-			db := (s.by-y)*cos - (s.bx-x)*sin
-			if (da > 0) == (db > 0) {
-				continue
-			}
-			f := da / (da - db)
-			along := (s.ax+f*(s.bx-s.ax)-x)*cos + (s.ay+f*(s.by-s.ay)-y)*sin
-			if along >= 0 && along < nearest {
-				// Down is positive here, so the map's left is where this is negative.
-				nearest, water = along, (s.bx-s.ax)*(y-s.ay)-(s.by-s.ay)*(x-s.ax) > 0
-			}
+	for _, ring := range t.Docks {
+		if hidden(ring[0]) {
+			continue
 		}
-		switch {
-		case nearest == reach:
-			misses++
-		case !water:
-			return false
-		default:
-			hits++
-		}
-		if misses > estShoreRays-estShoreMinHits {
-			return false
-		}
+		tracePixels(dc, ring)
+		dc.ClosePath()
+		dc.SetColor(s52CSTLN)
+		dc.SetLineWidth(1.4)
+		dc.StrokePreserve()
+		dc.SetColor(s52LANDA)
+		dc.Fill()
 	}
-	return hits >= estShoreMinHits
+	dc.SetColor(s52CHBLK)
+	dc.SetLineWidth(1)
+	for _, p := range t.Rocks {
+		if hidden(p) {
+			continue
+		}
+		dc.DrawLine(p[0]-estRockArm, p[1], p[0]+estRockArm, p[1])
+		dc.DrawLine(p[0], p[1]-estRockArm, p[0], p[1]+estRockArm)
+		dc.Stroke()
+	}
 }
