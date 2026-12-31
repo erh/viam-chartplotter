@@ -104,27 +104,28 @@ def fetch_shore(path, box):
     """OpenStreetMap's shoreline, docks and rocks in a box, much finer than the
     satellite sees them. Keeps an old copy if there's no answer, and returns None
     without one."""
-    if not path.exists() or time.time() - path.stat().st_mtime > SHORE_FOR_S:
-        w, s, e, n = box
-        query = (f"[out:json][timeout:240][maxsize:1000000000][bbox:{s:.3f},{w:.3f},{n:.3f},{e:.3f}];"
-                 '(way[natural=coastline];way[man_made~"^(pier|breakwater|groyne)$"];'
-                 'node["seamark:type"=rock];);out tags geom;')
-        req = urllib.request.Request(OVERPASS, urllib.parse.urlencode({"data": query}).encode(),
-                                     {"User-Agent": "viam-chartplotter-satdepth"})
-        try:
-            raw = retry(lambda: urllib.request.urlopen(req, timeout=300).read())
-            got = json.loads(raw)
-            if got.get("remark") or not got["elements"]:
-                raise ValueError(got.get("remark", "nothing there"))
-            path.parent.mkdir(parents=True, exist_ok=True)
-            part = path.with_suffix(".part")
-            part.write_bytes(raw)
-            part.rename(path)
-        except (OSError, ValueError) as err:
-            print(f"no new shoreline from OpenStreetMap: {err}", flush=True)
-            if not path.exists():
-                return None
-    return read_shore(json.loads(path.read_text())["elements"])
+    box = [round(v, 3) for v in box]
+    old = json.loads(path.read_text()) if path.exists() else None
+    if old and old.get("box") == box and time.time() - path.stat().st_mtime < SHORE_FOR_S:
+        return read_shore(old["elements"])
+    w, s, e, n = box
+    query = (f"[out:json][timeout:240][maxsize:1000000000][bbox:{s},{w},{n},{e}];"
+             '(way[natural=coastline];way[man_made~"^(pier|breakwater|groyne)$"];'
+             'node["seamark:type"=rock];);out tags geom;')
+    req = urllib.request.Request(OVERPASS, urllib.parse.urlencode({"data": query}).encode(),
+                                 {"User-Agent": "viam-chartplotter-satdepth"})
+    try:
+        got = json.loads(retry(lambda: urllib.request.urlopen(req, timeout=300).read()))
+        if got.get("remark") or not got["elements"]:
+            raise ValueError(got.get("remark", "nothing there"))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        part = path.with_suffix(".part")
+        part.write_text(json.dumps({"box": box, "elements": got["elements"]}))
+        part.rename(path)
+        old = got
+    except (OSError, ValueError) as err:
+        print(f"no new shoreline from OpenStreetMap: {err}", flush=True)
+    return read_shore(old["elements"]) if old else None
 
 
 def read_shore(elements):
