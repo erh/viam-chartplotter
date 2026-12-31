@@ -5,7 +5,7 @@ Usage: satdepth.py JOB.json
 
 The depthsync component writes the job and runs this. See README.md.
 """
-import gzip, json, multiprocessing, os, re, sys, time, urllib.request, warnings
+import gzip, json, multiprocessing, os, re, sys, time, urllib.parse, urllib.request, warnings
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
@@ -13,8 +13,9 @@ import numpy as np
 import rasterio
 from PIL import Image
 from rasterio.enums import Resampling
+from rasterio.features import rasterize
 from rasterio.warp import transform
-from scipy.ndimage import binary_dilation, binary_erosion, distance_transform_edt, gaussian_filter, label, map_coordinates, maximum_filter, median_filter, uniform_filter
+from scipy.ndimage import binary_dilation, binary_erosion, distance_transform_edt, gaussian_filter, label, map_coordinates, maximum_filter, median_filter, minimum_filter, uniform_filter
 from scipy.spatial import cKDTree
 from sklearn.linear_model import HuberRegressor
 
@@ -34,8 +35,14 @@ MARGIN_M = 0.3      # taken off every estimate, to err shallow; twice that with 
 MIN_TIDE_HOURS = 200
 MIN_CELLS = 500     # soundings, or depths from neighbours, a tile needs for its own fit
 FAR = 101           # added to the code of an estimate that far out
-ROCKS_MAX_M = 6.0   # deeper, too little red light comes back to tell them from grass
+ROCKS_MAX_M = 3.5   # deeper, dark bottom in a channel looks the same
 LAND, DEEP, NODATA = 253, 254, 255  # DEEP: the image shows no bottom
+SHORE, WET = 251, 252  # land on OpenStreetMap, and water there that looks like land
+DOCK_M = 30         # docks, boats and surf can look like land this far from the shore
+FILL_M = 60         # how far to carry a depth into water that looks like land
+BASIN_M = 80        # half the width of the biggest gap that closes a basin
+OVERPASS = "https://overpass-api.de/api/interpreter"
+SHORE_FOR_S = 25 * 86400  # how long to use OpenStreetMap's shoreline before fetching it again
 
 
 # Regions known by name, as the Sentinel-2 tiles with shallow water in them.
@@ -87,6 +94,183 @@ def region_tiles(region):
     if region.get("bbox"):
         return tiles_in(*region["bbox"])
     return [[t] for t in REGIONS[region["name"].lower()]]
+
+
+# --- OpenStreetMap's shoreline -----------------------------------------------
+
+def fetch_shore(path, box):
+    """OpenStreetMap's shoreline, docks and rocks in a box, much finer than the
+    satellite sees them. Keeps an old copy if there's no answer, and returns None
+    without one."""
+    if not path.exists() or time.time() - path.stat().st_mtime > SHORE_FOR_S:
+        w, s, e, n = box
+        query = (f"[out:json][timeout:240][maxsize:1000000000][bbox:{s:.3f},{w:.3f},{n:.3f},{e:.3f}];"
+                 '(way[natural=coastline];way[man_made~"^(pier|breakwater|groyne)$"];'
+                 'node["seamark:type"=rock];);out tags geom;')
+        req = urllib.request.Request(OVERPASS, urllib.parse.urlencode({"data": query}).encode(),
+                                     {"User-Agent": "viam-chartplotter-satdepth"})
+        try:
+            raw = retry(lambda: urllib.request.urlopen(req, timeout=300).read())
+            got = json.loads(raw)
+            if got.get("remark") or not got["elements"]:
+                raise ValueError(got.get("remark", "nothing there"))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            part = path.with_suffix(".part")
+            part.write_bytes(raw)
+            part.rename(path)
+        except (OSError, ValueError) as err:
+            print(f"no new shoreline from OpenStreetMap: {err}", flush=True)
+            if not path.exists():
+                return None
+    return read_shore(json.loads(path.read_text())["elements"])
+
+
+def read_shore(elements):
+    """Islands as closed rings, docks as closed rings or lines, and rocks. A coast
+    that leaves the box doesn't close, and is left to the satellite."""
+    islands, pieces, docks, rocks = [], [], [], []
+    for e in elements:
+        if e["type"] == "node":
+            rocks.append((e["lon"], e["lat"]))
+            continue
+        line = np.array([(p["lon"], p["lat"]) for p in e["geometry"]])
+        if len(line) < 2:
+            continue
+        if e["tags"].get("natural") != "coastline":
+            docks.append(line)
+        elif (line[0] == line[-1]).all():
+            islands.append(line)
+        else:
+            pieces.append(line)
+    after = {tuple(p[0]): i for i, p in enumerate(pieces)}
+    used = set()
+    for i in range(len(pieces)):
+        if i in used:
+            continue
+        chain, j = [], i
+        while j is not None and j not in used:
+            used.add(j)
+            chain.append(pieces[j] if not chain else pieces[j][1:])
+            j = after.get(tuple(pieces[j][-1]))
+        ring = np.vstack(chain)
+        if (ring[0] == ring[-1]).all():
+            islands.append(ring)
+    print(f"shoreline: {len(islands)} islands, {len(docks)} docks and breakwaters, {len(rocks)} rocks", flush=True)
+    return {"land": [r for r in islands if len(r) > 3], "docks": docks, "rocks": rocks}
+
+
+def is_ring(line):
+    return len(line) > 3 and (line[0] == line[-1]).all()
+
+
+def clip(ring, x0, y0, x1, y1):
+    """The part of a ring in a box. Edges it gains run along the box."""
+    for axis, at, sign in ((0, x0, 1), (0, x1, -1), (1, y0, 1), (1, y1, -1)):
+        d = (ring[:, axis] - at) * sign
+        if (d >= 0).all():
+            continue
+        nxt, dn = np.roll(ring, -1, 0), np.roll(d, -1)
+        cross = (d >= 0) != (dn >= 0)
+        f = np.where(cross, d / np.where(cross, d - dn, 1), 0)[:, None]
+        both = np.stack([ring, ring + f * (nxt - ring)], 1).reshape(-1, 2)
+        ring = both[np.stack([d >= 0, cross], 1).ravel()]
+        if len(ring) < 3:
+            return ring[:0]
+    return ring
+
+
+def shore_tiles(shore, out, zooms=(11, 12, 13)):
+    """Write the shoreline as map tiles, a little bigger than their squares."""
+    edge = 0.06
+    for z in zooms:
+        n, tiles = 2.0 ** z, {}
+
+        def place(line):
+            y = (1 - np.arcsinh(np.tan(np.radians(line[:, 1]))) / np.pi) / 2 * n
+            return np.c_[(line[:, 0] + 180) / 360 * n, y]
+
+        def thin(line):
+            """Without points closer than a third of a pixel at the deepest zoom it's drawn at."""
+            step = 1 / 256 / 3 / (32 if z == max(zooms) else 1)
+            keep = np.r_[True, (np.diff(np.round(line / step), axis=0) != 0).any(1)]
+            keep[-1] = True
+            return line[keep]
+
+        def add(kind, line, ring):
+            q = thin(place(line))
+            if len(q) < 2 + 2 * ring:
+                return
+            (x0, y0), (x1, y1) = np.floor(q.min(0) - edge).astype(int), np.floor(q.max(0) + edge).astype(int)
+            for tx in range(x0, x1 + 1):
+                strip = clip(q[:-1], tx - edge, y0 - 1, tx + 1 + edge, y1 + 2) if ring else q
+                for ty in range(y0, y1 + 1) if len(strip) else ():
+                    part = clip(strip, tx - edge, ty - edge, tx + 1 + edge, ty + 1 + edge) if ring else q
+                    if len(part) > 1:
+                        # Pixels of the tile, which can be outside 0 to 256.
+                        part = np.round((part - (tx, ty)) * 256, 2)
+                        tiles.setdefault((tx, ty), {}).setdefault(kind, []).append(part.tolist())
+
+        for r in shore["land"]:
+            add("land", r, True)
+        for r in shore["docks"]:
+            add("docks" if is_ring(r) else "walls", r, is_ring(r))
+        for lon, lat in place(np.array(shore["rocks"]).reshape(-1, 2)):
+            t = int(lon), int(lat)
+            tiles.setdefault(t, {}).setdefault("rocks", []).append(
+                [round((lon - t[0]) * 256, 2), round((lat - t[1]) * 256, 2)])
+        for (tx, ty), t in tiles.items():
+            d = out / str(z) / str(tx)
+            d.mkdir(parents=True, exist_ok=True)
+            (d / f"{ty}.json").write_text(json.dumps(t, separators=(",", ":")))
+        print(f"shoreline z{z}: {len(tiles)} tiles")
+
+
+def disk(r):
+    y, x = np.mgrid[-r:r + 1, -r:r + 1]
+    return x * x + y * y <= r * r
+
+
+def fit_shore(code, tr, crs, shore):
+    """Settle what is land by OpenStreetMap's shoreline. The image takes docks,
+    boats and surf for land, so next to the shore and in basins its land is water,
+    as deep as the shallowest water by it. Land it sees farther out may be a rock
+    that isn't on the map, and stays."""
+    px = tr[0]
+    lon0, lat0 = transform(crs, "EPSG:4326", [tr[2], tr[2] + SIZE * px] * 2,
+                           [tr[5]] * 2 + [tr[5] + SIZE * tr[4]] * 2)
+
+    def shapes(lines):
+        got = [v for v in lines if v[:, 0].max() > min(lon0) and v[:, 0].min() < max(lon0)
+               and v[:, 1].max() > min(lat0) and v[:, 1].min() < max(lat0)]
+        ends = np.cumsum([len(v) for v in got])
+        if not got:
+            return []
+        xy = np.array(transform("EPSG:4326", crs, *np.vstack(got).T)).T
+        return [{"type": "Polygon" if is_ring(v) else "LineString", "coordinates": [q.tolist()] if is_ring(v) else q.tolist()}
+                for v, q in zip(got, np.split(xy, ends[:-1]))]
+
+    def burn(lines, touched=False):
+        s = shapes(lines)
+        if not s:
+            return np.zeros(code.shape, bool)
+        return rasterize(s, code.shape, transform=rasterio.Affine(*tr), all_touched=touched, dtype="u1").astype(bool)
+
+    land = burn(shore["land"])
+    solid = land | burn(shore["docks"], True)
+    to_solid = distance_transform_edt(~solid) * px
+    # Closing the gaps between shores fills in basins.
+    basin = distance_transform_edt(to_solid <= BASIN_M) * px > BASIN_M
+    out = code.copy()
+    fake = (code == LAND) & ~land & (basin | (to_solid <= DOCK_M))
+    depth = np.where(code < SHORE, code, NODATA).astype("u1")
+    # Look a little past the nearest water, for the shallowest of what's there.
+    low = minimum_filter(depth, 3)
+    far, near = distance_transform_edt(depth == NODATA, return_indices=True)
+    out[fake] = WET
+    fill = fake & (far * px <= FILL_M)
+    out[fill] = low[near[0][fill], near[1][fill]]
+    out[land & (code != NODATA)] = SHORE
+    return out
 
 
 # --- images ---------------------------------------------------------------
@@ -288,7 +472,10 @@ def rocks(comp, code):
         b - np.kron(median_filter(np.nan_to_num(b[1::step, 1::step]), size=7), np.ones((step, step), "f4"))
         for b in comp[:3])
     m = (blue < -0.2) & (red - blue > 0.28) & (red > -0.03) & (comp[1] > 6.2)
-    m &= (code < ROCKS_MAX_M * 10) & ~binary_dilation(comp[3] > 900, iterations=2)
+    # The bottom around has to be shallow too, not just the spot.
+    around = median_filter(code[1::step, 1::step], size=7)
+    m &= (code < ROCKS_MAX_M * 10) & (np.kron(around, np.ones((step, step), "u1")) < ROCKS_MAX_M * 10)
+    m &= ~binary_dilation(comp[3] > 900, iterations=2)
     ids, _ = label(m, np.ones((3, 3)))
     big = np.bincount(ids.ravel()) >= 2
     big[0] = False
@@ -465,7 +652,7 @@ def write_pyramid(tiles, out, zoom, keep, far=None):
             d = out / str(z) / str(tx)
             d.mkdir(parents=True, exist_ok=True)
             if far:
-                v = np.where((v < LAND) & far(z, tx, ty), v + FAR, v).astype("u1")
+                v = np.where((v < SHORE) & far(z, tx, ty), v + FAR, v).astype("u1")
             Image.fromarray(v).save(d / f"{ty}.png", optimize=True)
         names.append(f"z{z}:{len(tiles)}")
         up = {}
@@ -565,7 +752,7 @@ def blend(a, b):
     """Average two depths by weight. Where only one sees a bottom or land, take
     the one further from its image's edge."""
     (va, wa), (vb, wb) = a, b
-    depths = (va < LAND) & (vb < LAND)
+    depths = (va < SHORE) & (vb < SHORE)
     v = np.where(wa >= wb, va, vb)
     mean = (va * wa + vb * wb) / np.maximum(wa + wb, 1e-6)
     v = np.where(depths & (wa + wb > 0), np.floor(mean), v).astype("u1")
@@ -683,6 +870,15 @@ def build(job):
         kept.append(np.c_[p[here, :2], depth])
         reports.append(report)
     lat, lon, depth = np.vstack(kept).T
+
+    paths = [f for fs in images_of for f in fs]
+    w, s, e, n = extent(paths)
+    shore = fetch_shore(Path(job["images"]) / "shore.json", (w, s, e, n))
+    if shore:
+        shore_tiles(shore, out / "shore")
+        with ProcessPoolExecutor(6) as ex:
+            fitted = ex.map(fit_shore, *zip(*[g[:3] for g in grids]), [shore] * len(grids))
+            grids = [(code, *g[1:]) for code, g in zip(fitted, grids)]
 
     tiles = {}
     with ProcessPoolExecutor(6) as ex:
