@@ -283,6 +283,7 @@ func TestEstimatedDepthCacheKey(t *testing.T) {
 	r := NewENCRenderer(logging.NewTestLogger(t))
 	plain := key(r)
 	test.That(t, plain, test.ShouldEqual, tileCacheKey(StyleWMS, false, false, nil))
+	test.That(t, r.tileMaxAge(), test.ShouldEqual, tileMaxAge)
 
 	dir := t.TempDir()
 	test.That(t, r.SetEstimatedDepthDir(dir), test.ShouldNotBeNil)
@@ -292,6 +293,7 @@ func TestEstimatedDepthCacheKey(t *testing.T) {
 	writeEstimate(t, dir, "b", 12, 1, 1, testCode)
 	test.That(t, r.SetEstimatedDepthDir(dir), test.ShouldBeNil)
 	test.That(t, a, test.ShouldNotEqual, plain)
+	test.That(t, r.tileMaxAge(), test.ShouldEqual, estTileMaxAge)
 	test.That(t, key(r), test.ShouldNotEqual, a)
 }
 
