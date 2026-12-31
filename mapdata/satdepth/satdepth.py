@@ -27,7 +27,7 @@ SPEEDS = np.array([28.9841042, 30.0, 28.4397295, 15.0410686, 13.9430356])  # M2 
 MAX_FIT_M = 12.0    # the colour stops changing with depth around here
 MAX_SHOWN_M = 10.0  # and errors grow before that
 VISIBLE_LN_GREEN = 5.6  # deep water is 4.7 to 5.4 in every tile, and a bottom at 8 m about 6.4
-FAR_M = 10000       # this far from any sounding, the map also heeds NOAA's overview depths
+FAR_M = 2000        # this far from any sounding, the map also heeds NOAA's overview depths
 MARGIN_M = 0.3      # taken off every estimate, to err shallow; twice that with no soundings near
 MIN_CELLS = 500     # soundings, or depths from neighbours, a tile needs for its own fit
 FAR = 101           # added to the code of an estimate that far out
@@ -307,6 +307,10 @@ def estimate(path, cells, done, general=None):
     ids, _ = label(land, np.ones((3, 3)))
     big = np.bincount(ids.ravel()) >= 25
     big[0] = False
+    # Cloud left in a thin stack of images looks like land too, but a real cay
+    # has shallows around it.
+    alone = uniform_filter((hidden & ~land).astype("f4"), 41) > 0.95 * uniform_filter((~land).astype("f4"), 41)
+    big &= (np.bincount(ids.ravel()) >= 400) | (np.bincount(ids.ravel(), alone.ravel()) == 0)
     code[land & (big[ids] | (uniform_filter(hidden.astype("f4"), 15) < 0.6))] = LAND
     return code, tr, crs
 

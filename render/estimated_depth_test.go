@@ -191,6 +191,12 @@ func TestEstimatedDepthFarFromSoundings(t *testing.T) {
 	test.That(t, isColor(img, 200, 201, s52DEPMD), test.ShouldBeTrue) // no deeper than the bank
 	test.That(t, isColor(img, 200, 51, s52DEPDW), test.ShouldBeTrue)  // off the bank
 
+	dries := area("US2", 1200000, (minLat+maxLat)/2, 0)
+	dries.attrs["DRVAL1"] = 0.0
+	img = renderFills(t, r, z, x, y, opts, dries)
+	test.That(t, isColor(img, 200, 201, s52DEPDW), test.ShouldBeFalse) // charted as dry at low water
+	test.That(t, isColor(img, 200, 51, s52DEPDW), test.ShouldBeTrue)
+
 	img = renderFills(t, r, z, x, y, opts, bank, world)
 	test.That(t, isColor(img, 200, 201, s52DEPMD), test.ShouldBeTrue) // the more detailed overview wins
 	test.That(t, isColor(img, 200, 51, s52DEPMS), test.ShouldBeTrue)

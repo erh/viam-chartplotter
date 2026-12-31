@@ -1,6 +1,7 @@
 package render
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -36,14 +37,14 @@ import (
 // but the renderer reads it: auto-routing does not.
 const (
 	estDepthMaxDM  = 200 // 20 m or more, for a measured depth
-	estDepthFar    = 101 // from here up, an estimate more than 10 km from any sounding
+	estDepthFar    = 101 // from here up, an estimate more than 2 km from any sounding
 	estDepthLand   = 253
 	estDepthNoData = 255 // 254 is where the bottom can't be seen
 
 	// estDepthOverviewScale is the compilation scale a chart has to be coarser
 	// than for the estimate to paint over it. NOAA's coastal cells go up to
-	// about 1:350,000 and its overview cells start at about 1:600,000.
-	estDepthOverviewScale = 500000
+	// about 1:350,000. US3FL30M, at 1:466,940, is one flat area west of Andros.
+	estDepthOverviewScale = 400000
 
 	estDepthMaxNativeZoom = 20
 	estDepthLabelMinZoom  = 13
@@ -423,18 +424,18 @@ func estimateDM(code uint8) (dm uint8, ok bool) {
 
 // limitFarEstimate caps estimates far from any sounding at the deepest the
 // overview chart says the area gets, as neither can be checked there. The most
-// detailed overview wins. Shoals are left to estimateMisses.
+// detailed overview wins, and a drying area stays at zero.
 func limitFarEstimate(g *image.Gray, features []*mongoFeature, project func(lon, lat float64) (float64, float64)) *image.Gray {
 	if g == nil || !slices.ContainsFunc(g.Pix, func(v uint8) bool { return v >= estDepthFar && v < 2*estDepthFar }) {
 		return g
 	}
-	limit := make([]uint8, 256*256) // 0 is no limit
+	limit := bytes.Repeat([]byte{estDepthNoData}, 256*256)
 	for _, f := range features {
 		if ownsDepth(f) || f.class != "DEPARE" || f.geom.Type != s57.GeometryTypePolygon {
 			continue
 		}
 		_, deepest := depthRange(f)
-		if math.IsNaN(deepest) || deepest < 1 {
+		if math.IsNaN(deepest) {
 			continue
 		}
 		mask := gg.NewContext(256, 256)
@@ -446,10 +447,7 @@ func limitFarEstimate(g *image.Gray, features []*mongoFeature, project func(lon,
 		if !ok {
 			return g
 		}
-		dm := uint8(0)
-		if deepest*10 < estDepthFar {
-			dm = uint8(deepest * 10)
-		}
+		dm := uint8(max(0, min(estDepthNoData, deepest*10)))
 		for i := range limit {
 			if img.Pix[4*i+3] > 127 {
 				limit[i] = dm
@@ -459,7 +457,7 @@ func limitFarEstimate(g *image.Gray, features []*mongoFeature, project func(lon,
 	out := image.NewGray(g.Rect)
 	copy(out.Pix, g.Pix)
 	for i, v := range g.Pix {
-		if d, ok := estimateDM(v); ok && v >= estDepthFar && limit[i] > 0 && d > limit[i] {
+		if d, ok := estimateDM(v); ok && v >= estDepthFar && d > limit[i] {
 			out.Pix[i] = limit[i] + estDepthFar
 		}
 	}
