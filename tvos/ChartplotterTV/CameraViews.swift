@@ -1,14 +1,30 @@
 import SwiftUI
 
-/// Polls a display-API camera endpoint (/api/camera/{name}.jpg) and
-/// shows the latest frame — the same still-frame model the web app
-/// uses, no video stack. Thumbnails poll slowly; the full-screen view
-/// polls faster.
+/// Polls a display-API camera endpoint (/api/camera/{name}.jpg) fast enough
+/// to look like video. The boat answers in a few milliseconds and the cameras
+/// run at about 30 fps, so the wait between polls is nearly all of the lag.
 struct PolledCameraImage: View {
     let url: URL
-    var interval: TimeInterval = 2
+    var fps: Double = 4
+    /// Holds the last frame and stops polling, for a camera that is covered.
+    var paused = false
 
     @State private var image: UIImage?
+
+    private struct PollID: Equatable {
+        let url: URL
+        let paused: Bool
+    }
+
+    /// Apart from the boat data's session, so frames can't hold up those
+    /// polls, and with a timeout short enough that one lost request doesn't
+    /// freeze the picture for a minute.
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 5
+        config.urlCache = nil
+        return URLSession(configuration: config)
+    }()
 
     var body: some View {
         ZStack {
@@ -21,16 +37,38 @@ struct PolledCameraImage: View {
                 ProgressView()
             }
         }
-        .task(id: url) {
-            while !Task.isCancelled {
-                if let (data, resp) = try? await URLSession.shared.data(from: url),
-                    (resp as? HTTPURLResponse)?.statusCode == 200,
-                    let img = UIImage(data: data)
-                {
-                    image = img
-                }
-                try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+        .task(id: PollID(url: url, paused: paused)) {
+            if !paused { await poll() }
+        }
+    }
+
+    private func poll() async {
+        let clock = ContinuousClock()
+        let interval = Duration.seconds(1 / fps)
+        var last: Data?
+        while !Task.isCancelled {
+            let start = clock.now
+            guard let (data, resp) = try? await Self.session.data(from: url),
+                (resp as? HTTPURLResponse)?.statusCode == 200
+            else {
+                try? await Task.sleep(for: .seconds(1))
+                continue
             }
+            let fetch = clock.now - start
+            if data != last {
+                last = data
+                // Decoded off the main thread, which would otherwise do it
+                // while drawing and stutter.
+                if let frame = await UIImage(data: data)?.byPreparingForDisplay(),
+                    !Task.isCancelled
+                {
+                    image = frame
+                }
+            }
+            // Rest at least as long as the fetch took, so a slow boat
+            // computer or weak Wi-Fi gets a lower rate, not a constant load.
+            let next = start + max(interval, fetch * 2)
+            try? await Task.sleep(until: next, clock: clock)
         }
     }
 }
@@ -52,7 +90,7 @@ struct CameraRow: View {
                     Button {
                         fullScreen = CameraID(name: name)
                     } label: {
-                        PolledCameraImage(url: url)
+                        PolledCameraImage(url: url, paused: fullScreen != nil)
                             .frame(width: 320, height: 180)
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                             .overlay(alignment: .bottomLeading) {
@@ -119,7 +157,9 @@ struct CameraGridView<Chart: View>: View {
             } label: {
                 // An overlay, so the picture's own shape can't resize the cell.
                 Color.black
-                    .overlay { PolledCameraImage(url: url, interval: 1) }
+                    .overlay {
+                        PolledCameraImage(url: url, fps: 10, paused: fullScreen != nil)
+                    }
                     .clipped()
                     .overlay(alignment: .bottomLeading) {
                         Text(name)
@@ -148,7 +188,7 @@ struct FullScreenCameraView: View {
         ZStack(alignment: .topLeading) {
             Color.black.ignoresSafeArea()
             if let url = client.cameraURL(camera.name) {
-                PolledCameraImage(url: url, interval: 1)
+                PolledCameraImage(url: url, fps: 15)
                     .ignoresSafeArea()
             }
             Text(camera.name)

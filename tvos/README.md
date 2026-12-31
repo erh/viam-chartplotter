@@ -44,6 +44,10 @@ since GPS speed jumps around at anchor: under way at 1 kn or more over
 the next change; a chart opened on a stopped boat goes back to the cameras
 after 5 minutes untouched.
 
+Cameras are fetched as stills, up to 15 a second full screen, 10 in the
+camera view and 4 for thumbnails; a slow link or boat computer lowers that
+on its own. Cameras behind a full-screen one pause.
+
 ## Zoom
 
 The chart picks its zoom from the boat's speed. Zoom in the options dialog
