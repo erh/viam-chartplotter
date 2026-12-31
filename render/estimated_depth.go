@@ -33,7 +33,7 @@ import (
 // detailed chart covers it, it is marked with dots and "~" depths, and nothing
 // but the renderer reads it: auto-routing does not.
 const (
-	estDepthMaxDM  = 200 // deepest depth stored, 20 m
+	estDepthMaxDM  = 200 // 20 m or more
 	estDepthLand   = 253
 	estDepthNoData = 255 // 254 is where the bottom can't be seen
 
@@ -234,7 +234,7 @@ func (r *ENCRenderer) drawEstimatedSoundings(dc *gg.Context, z, x, y int, covere
 					}
 				}
 			}
-			if best <= estDepthMaxDM && !covered(float64(bx), float64(by)) {
+			if best < estDepthMaxDM && !covered(float64(bx), float64(by)) {
 				dc.SetColor(s52SNDG2)
 				dc.DrawStringAnchored(strconv.Itoa(depthFeet(best)), float64(bx), float64(by), 0.5, 0.5)
 				continue

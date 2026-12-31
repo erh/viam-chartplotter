@@ -29,11 +29,12 @@ pip install numpy scipy scikit-learn rasterio pillow
 ./satdepth.py build boat1.csv.gz@1.52 boat2.csv.gz@0.9 --work work --tide tide.json --out satdepth
 ```
 
-Tiles the boats hardly visited borrow depths from finished tiles they overlap, so
-add neighbours to fill in a region. Those are less certain, and the accuracy
-table only counts real soundings.
+Tiles the boats hardly visited borrow depths from finished tiles they overlap, or
+use the fit to every sounded tile when they share no shallow water with one.
+Those are less certain.
 
-`build` prints how far off it is in 5 km squares it wasn't shown.
+`build` prints how far off it is in 5 km squares it wasn't shown, and in whole
+tiles it wasn't shown, which is the worst case for places no boat has been.
 
 Soundings are gzipped CSV with a header and these columns, already cleaned of
 false readings:

@@ -4,7 +4,7 @@
 See README.md. Needs numpy, scipy, scikit-learn, rasterio and pillow.
 """
 import argparse, gzip, json, os, re, urllib.request, warnings
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -28,6 +28,7 @@ MAX_FIT_M = 12.0    # the colour stops changing with depth around here
 MAX_SHOWN_M = 10.0  # and errors grow before that
 VISIBLE_LN_GREEN = 5.9  # darker green than this is water too deep to see through
 MARGIN_M = 0.3      # taken off every estimate, to err shallow
+MIN_CELLS = 500     # soundings, or depths from neighbours, a tile needs for its own fit
 LAND, DEEP, NODATA = 253, 254, 255  # DEEP: the image shows no bottom
 
 
@@ -172,93 +173,106 @@ def fit(x, y):
     return HuberRegressor(max_iter=2000).fit(x[:, :3] - 6, y, sample_weight=w / w.mean())
 
 
-def soundings_in(path, lat, lon):
-    """How many soundings fall in a tile."""
+def sounded_cells(path, lat, lon, depth):
+    """The colour and the median depth of every pixel the boats sounded."""
     z = np.load(path)
+    comp, tr = z["comp"], z["tr"]
     e, n = transform("EPSG:4326", str(z["crs"]), lon, lat)
-    c, r = (np.array(e) - z["tr"][2]) / z["tr"][0], (np.array(n) - z["tr"][5]) / z["tr"][4]
-    return int(((c >= 0) & (r >= 0) & (c < SIZE) & (r < SIZE)).sum())
+    c = np.floor((np.array(e) - tr[2]) / tr[0]).astype(int)
+    r = np.floor((np.array(n) - tr[5]) / tr[4]).astype(int)
+    ok = (c >= 0) & (r >= 0) & (c < SIZE) & (r < SIZE) & (depth > 0.3) & (depth < 30)
+    if not ok.any():
+        return np.zeros((0, comp.shape[0])), np.zeros(0), np.zeros(0, int), np.zeros(0, int)
+    cells, inv = np.unique((r * SIZE + c)[ok], return_inverse=True)
+    parts = np.split(np.argsort(inv), np.cumsum(np.bincount(inv))[:-1])
+    d = depth[ok]
+    y = np.array([np.median(d[p]) for p in parts])
+    return visible(comp, y, cells // SIZE, cells % SIZE)
+
+
+def visible(comp, y, rr, cc):
+    x = comp[:, rr, cc].T
+    use = (x[:, 4] >= 3) & np.isfinite(x).all(1) & (x[:, 1] > VISIBLE_LN_GREEN)
+    return x[use], y[use], rr[use], cc[use]
 
 
 def borrow(comp, tr, crs, done, want=6000):
     """Depths already worked out where this tile overlaps finished ones. They tie
     a tile the boats hardly visited to its neighbours, and hide the seam."""
+    g = np.arange(4, SIZE, 8)
+    rr, cc = (v.ravel() for v in np.meshgrid(g, g, indexing="ij"))
+    e, n = tr[2] + (cc + 0.5) * tr[0], tr[5] + (rr + 0.5) * tr[4]
+    corner = np.array([0, len(g) - 1, len(rr) - len(g), len(rr) - 1])
     out = []
-    for code, dtr, dcrs, _ in done:
-        if dcrs != crs:
+    for code, dtr, dcrs in done:
+        def place(i):
+            x, y = (e[i], n[i]) if dcrs == crs else map(np.array, transform(crs, dcrs, e[i], n[i]))
+            return np.floor((y - dtr[5]) / dtr[4]).astype(int), np.floor((x - dtr[2]) / dtr[0]).astype(int)
+        r, c = place(corner)
+        if r.max() < 0 or c.max() < 0 or r.min() >= SIZE or c.min() >= SIZE:
             continue
-        dc, dr = int(round((tr[2] - dtr[2]) / dtr[0])), int(round((tr[5] - dtr[5]) / dtr[4]))
-        r0, r1, c0, c1 = max(0, -dr), min(SIZE, SIZE - dr), max(0, -dc), min(SIZE, SIZE - dc)
-        if r0 >= r1 or c0 >= c1:
-            continue
-        v = code[r0 + dr:r1 + dr, c0 + dc:c1 + dc]
-        rr, cc = np.nonzero((v > 5) & (v < MAX_SHOWN_M * 10 - 10))
-        out.append(np.c_[rr + r0, cc + c0, v[rr, cc] / 10 + 0.05 + MARGIN_M])
-    if not out:
-        return np.zeros((0, 3))
-    out = np.vstack(out)
-    return out[np.random.default_rng(0).permutation(len(out))[:want]]
+        r, c = place(slice(None))
+        i = np.nonzero((r >= 0) & (c >= 0) & (r < SIZE) & (c < SIZE))[0]
+        v = code[r[i], c[i]]
+        good = (v > 5) & (v < MAX_SHOWN_M * 10 - 10)
+        out.append(np.c_[rr[i][good], cc[i][good], v[good] / 10 + 0.05 + MARGIN_M])
+    out = np.vstack(out) if out else np.zeros((0, 3))
+    out = out[np.random.default_rng(0).permutation(len(out))[:want]]
+    return visible(comp, out[:, 2], out[:, 0].astype(int), out[:, 1].astype(int))
 
 
-def estimate(path, lat, lon, depth, done):
-    z = np.load(path)
-    comp, tr = z["comp"], z["tr"]
-    e, n = transform("EPSG:4326", str(z["crs"]), lon, lat)
-    c = ((np.array(e) - tr[2]) / tr[0]).astype(int)
-    r = ((np.array(n) - tr[5]) / tr[4]).astype(int)
-    ok = (c >= 0) & (r >= 0) & (c < SIZE) & (r < SIZE) & (depth > 0.3) & (depth < 30)
-    cells, inv = np.unique((r * SIZE + c)[ok], return_inverse=True)
-    parts = np.split(np.argsort(inv), np.cumsum(np.bincount(inv))[:-1])
-    y = np.array([np.median(depth[ok][p]) for p in parts])
-    rr, cc = cells // SIZE, cells % SIZE
-    x = comp[:, rr, cc].T
-    use = (x[:, 4] >= 3) & np.isfinite(x).all(1) & (x[:, 1] > VISIBLE_LN_GREEN)
-    x, y, rr, cc = x[use], y[use], rr[use], cc[use]
-    measured = len(y)
-    if measured < 1500:
-        b = borrow(comp, tr, str(z["crs"]), done)
-        br, bc = b[:, 0].astype(int), b[:, 1].astype(int)
-        bx = comp[:, br, bc].T
-        good = np.isfinite(bx).all(1) & (bx[:, 1] > VISIBLE_LN_GREEN) & (bx[:, 4] >= 3)
-        x, y = np.vstack([x, bx[good]]), np.r_[y, b[good, 2]]
-        rr, cc = np.r_[rr, br[good]], np.r_[cc, bc[good]]
-    if len(y) < 500:
-        print(path.stem, "skipped: no soundings and no finished neighbour")
-        return None
-    near = y < MAX_FIT_M
-
-    # Hold out 5 km squares to see how it does away from the tracks.
+def held_out(x, y, rr, cc):
+    """What the map would say in 5 km squares if the boats hadn't been there."""
     blocks = (rr // 250) * 1000 + cc // 250
     ids = np.unique(blocks)
     fold = np.random.default_rng(0).integers(0, 6, len(ids))[np.searchsorted(ids, blocks)]
-    guess = np.zeros(len(y))
+    near = y < MAX_FIT_M
+    guess = np.full(len(y), np.nan)
     for f in np.unique(fold):
         t, q = near & (fold != f), fold == f
+        if t.sum() < MIN_CELLS:
+            continue
         m = fit(x[t], y[t])
         guess[q] = m.predict(x[q][:, :3] - 6) + nearby_error(
             rr[q], cc[q], rr[t], cc[t], y[t] - m.predict(x[t][:, :3] - 6))
-    shown = (guess - MARGIN_M < MAX_SHOWN_M) & (np.arange(len(y)) < measured)  # score only real soundings
-    print(f"{path.stem}: {measured} sounded cells, {len(y) - measured} from neighbours")
-    check = np.c_[y, guess - MARGIN_M][shown]
+    return guess
 
-    m = fit(x[near], y[near])
-    res = y[near] - m.predict(x[near][:, :3] - 6)
+
+def estimate(path, cells, done, general):
+    """Depth codes for a tile. general is the fit to every sounded tile, for one
+    with too few soundings and no shallow water shared with a finished tile."""
+    z = np.load(path)
+    comp, tr, crs = z["comp"], z["tr"], str(z["crs"])
+    x, y, rr, cc = cells
+    how = f"{len(y)} sounded cells"
+    if len(y) < 1500:
+        bx, by, br, bc = borrow(comp, tr, crs, done)
+        x, y, rr, cc = np.vstack([x, bx]), np.r_[y, by], np.r_[rr, br], np.r_[cc, bc]
+        how += f", {len(by)} from neighbours"
+    near = y < MAX_FIT_M
+    x, y, rr, cc = x[near], y[near], rr[near], cc[near]
+    m = fit(x, y) if len(y) >= MIN_CELLS else general
+    if m is general:
+        how += ", so using the fit to all tiles"
+    print(f"{path.stem}: {how}", flush=True)
+
     d = (np.tensordot(m.coef_, comp[:3] - 6, 1) + m.intercept_).astype("f4")
-    g = np.arange(0, SIZE + 10, 10)
-    gr, gc = np.meshgrid(g, g, indexing="ij")
-    coarse = nearby_error(gr.ravel(), gc.ravel(), rr[near], cc[near], res).reshape(gr.shape)
-    for i in range(0, SIZE, 610):
-        q = np.mgrid[i:i + 610, 0:SIZE] / 10
-        d[i:i + 610] += map_coordinates(coarse, q, order=1)
+    if len(y):
+        g = np.arange(0, SIZE + 10, 10)
+        gr, gc = np.meshgrid(g, g, indexing="ij")
+        coarse = nearby_error(gr.ravel(), gc.ravel(), rr, cc, y - m.predict(x[:, :3] - 6)).reshape(gr.shape)
+        for i in range(0, SIZE, 610):
+            d[i:i + 610] += map_coordinates(coarse, np.mgrid[i:i + 610, 0:SIZE] / 10, order=1)
     d -= MARGIN_M
 
-    green = np.nan_to_num(comp[1])
-    seen = uniform_filter((green > VISIBLE_LN_GREEN).astype("f4"), 15) > 0.7
+    seen = uniform_filter((np.nan_to_num(comp[1]) > VISIBLE_LN_GREEN).astype("f4"), 15) > 0.7
     # A patch is either mostly within reach or it is deep water with noise in it.
     deep = uniform_filter((np.nan_to_num(d, nan=99) > MAX_SHOWN_M).astype("f4"), 25) > 0.4
-    hidden = (d > MAX_SHOWN_M) | ((~seen | deep) & (d > 3)) | ~np.isfinite(d) | (comp[4] < 3)
-    code = np.where(hidden, NODATA, np.floor(np.clip(np.nan_to_num(d), 0, MAX_SHOWN_M) * 10)).astype("u1")
-    code[hidden & (comp[4] >= 3) & np.isfinite(d)] = DEEP
+    known = np.isfinite(d) & (comp[4] >= 3)
+    hidden = (d > MAX_SHOWN_M) | ((~seen | deep) & (d > 3)) | ~known
+    code = np.floor(np.clip(np.nan_to_num(d), 0, MAX_SHOWN_M) * 10).astype("u1")
+    code[hidden] = DEEP
+    code[~known] = NODATA
     # The rim of an image has half-empty pixels that look like land, and so does
     # a stray boat or breaker in deep water.
     inside = binary_erosion(comp[5] >= 3, iterations=10, border_value=1)
@@ -268,7 +282,18 @@ def estimate(path, lat, lon, depth, done):
     big = np.bincount(ids.ravel()) >= 25
     big[0] = False
     code[land & (big[ids] | (uniform_filter(hidden.astype("f4"), 15) < 0.6))] = LAND
-    return code, tr, str(z["crs"]), check
+    return code, tr, crs
+
+
+def score(title, y, guess):
+    ok = np.isfinite(guess) & (guess - MARGIN_M < MAX_SHOWN_M)
+    y, g = y[ok], guess[ok] - MARGIN_M
+    print(title)
+    print("true depth   points  typical error  90% within  >1 m too deep")
+    for lo, hi in ((0, 3), (3, 5), (5, 8), (8, 12), (12, 30)):
+        e = (g - y)[(y >= lo) & (y < hi)]
+        if len(e):
+            print(f"{lo:3}-{hi:<2} m {len(e):10} {np.median(abs(e)):11.2f} m {np.percentile(abs(e), 90):9.2f} m {(e > 1).mean():11.1%}")
 
 
 def lonlat(z, px, py):
@@ -314,19 +339,49 @@ def measured_tiles(lat, lon, depth, estimate_tiles, zoom, est_zoom):
             m = keys == k
             deep[m] = v[ey[m] % 256, ex[m] % 256] == DEEP
     false = deep & (depth < 6)
-    ok = ~false & (depth > 0) & (depth <= 20)
+    ok = ~false & (depth > 0)
     cell, inv = np.unique(px[ok] * 10 ** 9 + py[ok], return_inverse=True)
     parts = np.split(np.argsort(inv), np.cumsum(np.bincount(inv))[:-1])
-    d = depth[ok]
-    val = np.array([np.median(d[p]) for p in parts])
+    d = np.minimum(depth[ok], 20)  # 20 stands for "20 or more"
+    val = np.array([np.percentile(d[p], 25) for p in parts])  # where passes differ, lean shallow
     print(f"measured: {len(cell)} spots, {false.sum()} readings dropped as false bottoms")
+    # Soundings sit on an 11 m grid, a bit over a pixel, so fill the pixels around.
+    around = np.mgrid[-1:2, -1:2].reshape(2, -1)
+    x = (cell // 10 ** 9)[:, None] + around[0]
+    y = (cell % 10 ** 9)[:, None] + around[1]
+    v = np.broadcast_to(np.floor(val * 10).astype("u1")[:, None], x.shape)
+    x, y, v = x.ravel(), y.ravel(), v.ravel()
+    key = (x // 256) * 10 ** 6 + y // 256
+    order = np.argsort(key)
+    x, y, v, key = x[order], y[order], v[order], key[order]
     tiles = {}
-    for c, v in zip(cell, np.floor(val * 10).astype("u1")):
-        cx, cy = int(c // 10 ** 9), int(c % 10 ** 9)
-        for x in range(cx - 1, cx + 2):  # soundings sit on an 11 m grid, a bit over a pixel
-            for y in range(cy - 1, cy + 2):
-                t = tiles.setdefault((x // 256, y // 256), np.full((256, 256), NODATA, "u1"))
-                t[y % 256, x % 256] = min(t[y % 256, x % 256], v)
+    ends = np.r_[0, np.nonzero(np.diff(key))[0] + 1, len(key)]
+    for i, j in zip(ends[:-1], ends[1:]):
+        t = np.full((256, 256), NODATA, "u1")
+        np.minimum.at(t, (y[i:j] % 256, x[i:j] % 256), v[i:j])
+        tiles[int(key[i] // 10 ** 6), int(key[i] % 10 ** 6)] = t
+    return tiles
+
+
+def to_tiles(grid, zoom):
+    """Cut one Sentinel-2 tile into map tiles."""
+    code, tr, crs = grid
+    corners = [(tr[2] + i * tr[0], tr[5] + j * tr[4]) for i in (0, SIZE) for j in (0, SIZE)]
+    lon, lat = transform(crs, "EPSG:4326", *zip(*corners))
+    xs, ys = tile_pixel(np.array(lat), np.array(lon), zoom)
+    tiles = {}
+    for ty in range(ys.min() // 256, ys.max() // 256 + 1):
+        for tx in range(xs.min() // 256, xs.max() // 256 + 1):
+            px, py = np.meshgrid(tx * 256 + np.arange(256) + 0.5, ty * 256 + np.arange(256) + 0.5)
+            lo, la = lonlat(zoom, px, py)
+            e, n = transform("EPSG:4326", crs, lo.ravel(), la.ravel())
+            c = np.floor((np.array(e) - tr[2]) / tr[0]).astype(int)
+            r = np.floor((np.array(n) - tr[5]) / tr[4]).astype(int)
+            ok = (c >= 0) & (r >= 0) & (c < SIZE) & (r < SIZE)
+            v = np.full(256 * 256, NODATA, "u1")
+            v[ok] = code[r[ok], c[ok]]
+            if (v != NODATA).any():
+                tiles[tx, ty] = v.reshape(256, 256)
     return tiles
 
 
@@ -334,41 +389,37 @@ def build(work, paths, tide_file, transducer, out, zoom):
     p = read_soundings(paths, transducer)
     t = json.loads(tide_file.read_text())
     depth = p[:, 3] - tide_basis(p[:, 2] + 0.5) @ np.array(t["coef"]) - t["z0"]
-    grids, checks = [], []
-    for f in sorted(work.glob("*.npz"), key=lambda f: -soundings_in(f, p[:, 0], p[:, 1])):
-        got = estimate(f, p[:, 0], p[:, 1], depth, grids)
-        if got:
-            grids.append(got)
-            checks.append(got[3])
-    y, g = np.vstack(checks).T
-    print("true depth   points  typical error  90% within  >1 m too deep")
-    for lo, hi in ((0, 3), (3, 5), (5, 8), (8, 12), (12, 30)):
-        e = (g - y)[(y >= lo) & (y < hi)]
-        if len(e):
-            print(f"{lo:3}-{hi:<2} m {len(e):10} {np.median(abs(e)):11.2f} m {np.percentile(abs(e), 90):9.2f} m {(e > 1).mean():11.1%}")
+    paths = sorted(work.glob("*.npz"))
+    with ThreadPoolExecutor(4) as ex:
+        cells = dict(zip(paths, ex.map(lambda f: sounded_cells(f, p[:, 0], p[:, 1], depth), paths)))
+    paths.sort(key=lambda f: -len(cells[f][1]))
+    known = [f for f in paths if len(cells[f][1]) >= MIN_CELLS]
+    y = np.concatenate([cells[f][1] for f in known])
+    score("In 5 km squares it wasn't shown:", y, np.concatenate([held_out(*cells[f]) for f in known]))
+
+    def pooled(leave_out=None):
+        rng, xs, ys = np.random.default_rng(0), [], []
+        for f in known:
+            if f != leave_out:
+                x, d = cells[f][:2]
+                i = rng.permutation(np.nonzero(d < MAX_FIT_M)[0])[:3000]
+                xs.append(x[i])
+                ys.append(d[i])
+        return fit(np.vstack(xs), np.concatenate(ys))
+
+    if len(known) > 1:
+        score("In whole tiles it wasn't shown:", y, np.concatenate(
+            [pooled(f).predict(cells[f][0][:, :3] - 6) for f in known]))
+    general, grids = pooled(), []
+    for f in paths:
+        grids.append(estimate(f, cells[f], grids, general))
 
     tiles = {}
-    for code, tr, crs, _ in grids:
-        corners = [(tr[2] + i * tr[0], tr[5] + j * tr[4]) for i in (0, SIZE) for j in (0, SIZE)]
-        lon, lat = transform(crs, "EPSG:4326", *zip(*corners))
-        n = 2.0 ** zoom
-        xs = [int((v + 180) / 360 * n) for v in lon]
-        ys = [int((1 - np.arcsinh(np.tan(np.radians(v))) / np.pi) / 2 * n) for v in lat]
-        for ty in range(min(ys), max(ys) + 1):
-            for tx in range(min(xs), max(xs) + 1):
-                px, py = np.meshgrid(tx * 256 + np.arange(256) + 0.5, ty * 256 + np.arange(256) + 0.5)
-                lo, la = lonlat(zoom, px, py)
-                e, nn = transform("EPSG:4326", crs, lo.ravel(), la.ravel())
-                c = np.floor((np.array(e) - tr[2]) / tr[0]).astype(int)
-                r = np.floor((np.array(nn) - tr[5]) / tr[4]).astype(int)
-                ok = (c >= 0) & (r >= 0) & (c < SIZE) & (r < SIZE)
-                v = np.full(256 * 256, NODATA, "u1")
-                v[ok] = code[r[ok], c[ok]]
-                v = v.reshape(256, 256)
-                if (v != NODATA).any():
-                    old = tiles.get((tx, ty))
-                    # Where two images overlap, keep the shallower. No data loses, land yields to water.
-                    tiles[(tx, ty)] = v if old is None else np.minimum(old, v)
+    with ProcessPoolExecutor(6) as ex:
+        for got in ex.map(to_tiles, grids, [zoom] * len(grids)):
+            for k, v in got.items():
+                # Where two images overlap, keep the shallower.
+                tiles[k] = v if k not in tiles else np.minimum(tiles[k], v)
     write_pyramid(measured_tiles(p[:, 0], p[:, 1], depth, tiles, zoom + 1, zoom), out / "measured", zoom + 1, 0)
     # One zoom out, the second shallowest of four pixels.
     write_pyramid({k: v for k, v in tiles.items() if (v <= LAND).any()}, out, zoom, 1)
