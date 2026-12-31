@@ -279,19 +279,9 @@ struct ChartScreen: View {
                 }
             }
             // Basic data: one tight strip along the top.
-            VStack(alignment: .leading, spacing: 8) {
-                dataBar
-                    .opacity(client.isOffline ? 0.5 : 1)
-                // OpenStreetMap requires its credit on the map itself. Kept
-                // off the bottom edge, where MapKit shows its own hint.
-                Text("NOAA, © OpenStreetMap contributors")
-                    .font(.system(size: 18))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(.black.opacity(0.65), in: Capsule())
-            }
-            .padding(24)
+            dataBar
+                .opacity(client.isOffline ? 0.5 : 1)
+                .padding(24)
             // Route data: compact block on the right edge (chart mode
             // only — cameras-big gives the pixels to the cameras).
             if !camerasBig {
@@ -365,6 +355,20 @@ struct ChartScreen: View {
             }
             .padding(24)
             }
+            // OpenStreetMap requires its credit on the map itself. Below the
+            // buttons, in the margin outside the safe area, but clear of the
+            // edge that many TVs crop.
+            Text("NOAA, © OpenStreetMap contributors")
+                .font(.system(size: 12))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(.black.opacity(0.5), in: Capsule())
+                .padding(.trailing, 60)
+                .padding(.bottom, 36)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
             // Above everything, in both layouts and every display mode.
             if let anchor = client.anchor, anchor.alarm {
                 Text(anchor.alarmText)
