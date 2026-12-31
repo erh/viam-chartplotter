@@ -60,6 +60,9 @@ type ENCRenderer struct {
 	osm    *osmtiler.OSMCollections
 	logger logging.Logger
 
+	// estDepth is the optional satellite depth estimate (estimated_depth.go).
+	estDepth *estimatedDepth
+
 	// noMongoBlankCount counts blank OSM tiles served because no
 	// MongoDB collection is attached. Used to sample a warning at
 	// 1/20 so misconfigured deployments get noticed without spamming.
@@ -1581,7 +1584,19 @@ func (r *ENCRenderer) drawENCTile(features []*mongoFeature, z, x, y int, opts Re
 	// LNDARE (blue water, not tan). Drawing all land then all water instead
 	// would let coarse water blue-out fine islands.
 	if !opts.overlayOnly {
+		// The satellite estimate goes over the overview charts and under every
+		// more detailed one.
+		estimateDrawn := false
+		drawEstimate := func() {
+			if !estimateDrawn {
+				estimateDrawn = true
+				r.drawEstimatedDepth(dc, z, x, y, safeDepthM, transparentLand)
+			}
+		}
 		for _, f := range features {
+			if ownsDepth(f) {
+				drawEstimate()
+			}
 			class := f.class
 			if skip(class) {
 				continue
@@ -1609,6 +1624,7 @@ func (r *ENCRenderer) drawENCTile(features []*mongoFeature, z, x, y int, opts Re
 			}
 			drawFeature(dc, f, passAreas, project, scale, safeDepthM, bbox, z, style)
 		}
+		drawEstimate()
 	}
 
 	if opts.areasOnly {
@@ -1668,6 +1684,10 @@ func (r *ENCRenderer) drawENCTile(features []*mongoFeature, z, x, y int, opts Re
 			continue
 		}
 		drawFeature(dc, f, passLines, project, scale, safeDepthM, bbox, z, style)
+	}
+
+	if r.estDepth != nil && z >= estDepthLabelMinZoom {
+		r.drawEstimatedSoundings(dc, z, x, y, detailedChartCovers(features, project))
 	}
 
 	// --- point pass --- (scale-windowed).

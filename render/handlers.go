@@ -484,7 +484,7 @@ func (h *ENCHandlers) handleTile(w http.ResponseWriter, r *http.Request) {
 	// OSM underlay beneath the ENC chart server-side (replacing the browser's
 	// two-layer stack). The marker keeps these tiles in their own cache shard,
 	// distinct from any legacy ENC-only tiles.
-	cacheKey := tileCacheKey(style, skipNavaids, transparentLand, skipClasses)
+	cacheKey := h.renderer.tileCacheKey(style, skipNavaids, transparentLand, skipClasses)
 
 	etag := tileETag(cacheKey, bucket, z, x, y)
 	if notModified(w, r, etag) {
@@ -547,6 +547,16 @@ func (h *ENCHandlers) handleTile(w http.ResponseWriter, r *http.Request) {
 	}
 	setTileCacheHeaders(w, etag)
 	_, _ = w.Write(pngBytes)
+}
+
+// tileCacheKey is the shard key for this renderer's tiles. An estimated-depth
+// build is part of it, so attaching or replacing one never serves old tiles.
+func (r *ENCRenderer) tileCacheKey(style RenderStyle, skipNavaids, transparentLand bool, skipClasses map[string]bool) string {
+	k := tileCacheKey(style, skipNavaids, transparentLand, skipClasses)
+	if r.estDepth != nil {
+		k += "-est" + r.estDepth.version
+	}
+	return k
 }
 
 // tileCacheKey builds the cache-shard key for a merged tile from its render

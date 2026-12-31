@@ -1,0 +1,153 @@
+package render
+
+import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/png"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+
+	"go.viam.com/rdk/logging"
+	"go.viam.com/test"
+)
+
+// writeEstimate writes one depth tile, filled by code.
+func writeEstimate(t *testing.T, dir, version string, z, x, y int, code func(px, py int) uint8) {
+	t.Helper()
+	img := image.NewGray(image.Rect(0, 0, 256, 256))
+	for py := range 256 {
+		for px := range 256 {
+			img.SetGray(px, py, color.Gray{Y: code(px, py)})
+		}
+	}
+	var buf bytes.Buffer
+	test.That(t, png.Encode(&buf, img), test.ShouldBeNil)
+	sub := filepath.Join(dir, strconv.Itoa(z), strconv.Itoa(x))
+	test.That(t, os.MkdirAll(sub, 0o755), test.ShouldBeNil)
+	test.That(t, os.WriteFile(filepath.Join(sub, strconv.Itoa(y)+".png"), buf.Bytes(), 0o644), test.ShouldBeNil)
+	test.That(t, os.WriteFile(filepath.Join(dir, "VERSION"), []byte(version), 0o644), test.ShouldBeNil)
+}
+
+// The left half of the tile is 1.5 m, then 15 m, a land strip, and no data.
+func testCode(px, _ int) uint8 {
+	switch {
+	case px < 128:
+		return 15
+	case px < 192:
+		return 150
+	case px < 224:
+		return estDepthLand
+	}
+	return estDepthNoData
+}
+
+func renderFills(t *testing.T, r *ENCRenderer, z, x, y int, opts RenderOptions, fs ...*mongoFeature) image.Image {
+	t.Helper()
+	sortFeaturesForPaint(fs)
+	b, _, err := r.drawENCTile(fs, z, x, y, opts)
+	test.That(t, err, test.ShouldBeNil)
+	img, err := decodePNG(b)
+	test.That(t, err, test.ShouldBeNil)
+	return img
+}
+
+func isColor(img image.Image, px, py int, want color.RGBA) bool {
+	return color.RGBAModel.Convert(img.At(px, py)) == want
+}
+
+func TestEstimatedDepthPaintOrder(t *testing.T) {
+	const z, x, y = 12, 1172, 1759
+	dir := t.TempDir()
+	writeEstimate(t, dir, "a", z, x, y, testCode)
+	r := NewENCRenderer(logging.NewTestLogger(t))
+	test.That(t, r.SetEstimatedDepthDir(dir), test.ShouldBeNil)
+
+	x0, y0, x1, y1 := tileBBoxMercator(tileXYZ{x: x, y: y, z: z})
+	minLon, minLat := mercToLonLat(x0, y0)
+	maxLon, maxLat := mercToLonLat(x1, y1)
+	midLat := (minLat + maxLat) / 2
+	overview := square("US1", "LNDARE", 1200000, minLon-1, minLat-1, maxLon+1, maxLat+1)
+	detailed := square("US4", "LNDARE", 80000, minLon-.01, midLat, maxLon+.01, maxLat+.01) // top half
+	opts := RenderOptions{SafeDepthM: 2, areasOnly: true}
+
+	img := renderFills(t, r, z, x, y, opts, overview, detailed)
+	test.That(t, isColor(img, 50, 200, s52DEPVS), test.ShouldBeTrue) // over the overview chart
+	test.That(t, isColor(img, 150, 200, s52DEPDW), test.ShouldBeTrue)
+	test.That(t, isColor(img, 52, 204, s52DEPCN), test.ShouldBeTrue)  // marked as an estimate
+	test.That(t, isColor(img, 50, 50, s52LANDA), test.ShouldBeTrue)   // under the detailed one
+	test.That(t, isColor(img, 240, 200, s52LANDA), test.ShouldBeTrue) // no estimate, so the overview shows
+
+	img = renderFills(t, r, z, x, y, opts) // no chart at all
+	test.That(t, isColor(img, 50, 200, s52DEPVS), test.ShouldBeTrue)
+
+	opts.TransparentLand = true
+	_, _, _, a := renderFills(t, r, z, x, y, opts).At(200, 200).RGBA()
+	test.That(t, a, test.ShouldEqual, uint32(0))
+}
+
+func TestEstimatedDepthSoundings(t *testing.T) {
+	const z, x, y = 13, 2344, 3518
+	dir := t.TempDir()
+	writeEstimate(t, dir, "a", z, x, y, func(px, py int) uint8 { return 30 })
+	r := NewENCRenderer(logging.NewTestLogger(t))
+	test.That(t, r.SetEstimatedDepthDir(dir), test.ShouldBeNil)
+	x0, y0, x1, y1 := tileBBoxMercator(tileXYZ{x: x, y: y, z: z})
+	minLon, minLat := mercToLonLat(x0, y0)
+	maxLon, maxLat := mercToLonLat(x1, y1)
+	detailed := square("US4", "DEPARE", 80000, minLon-.01, (minLat+maxLat)/2, maxLon+.01, maxLat+.01)
+
+	ink := func(img image.Image, fromY, toY int) (n int) {
+		for py := fromY; py < toY; py++ {
+			for px := range 256 {
+				if _, _, _, a := img.At(px, py).RGBA(); a > 0 {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	img := renderFills(t, r, z, x, y, RenderOptions{SafeDepthM: 2, overlayOnly: true})
+	test.That(t, ink(img, 0, 120), test.ShouldBeGreaterThan, 0)
+	covered := detailedChartCovers([]*mongoFeature{detailed}, func(lon, lat float64) (float64, float64) {
+		mx, my := lonLatToMerc(lon, lat)
+		return (mx - x0) / (x1 - x0) * 256, (y1 - my) / (y1 - y0) * 256
+	})
+	test.That(t, covered(100, 60), test.ShouldBeTrue)
+	test.That(t, covered(100, 200), test.ShouldBeFalse)
+}
+
+func TestEstimatedDepthOverzoom(t *testing.T) {
+	dir := t.TempDir()
+	writeEstimate(t, dir, "a", 12, 1172, 1759, testCode)
+	d, err := openEstimatedDepth(dir)
+	test.That(t, err, test.ShouldBeNil)
+
+	right, err := d.tile(14, 1172*4+3, 1759*4) // the last quarter: land, then no data
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, right.GrayAt(0, 0).Y, test.ShouldEqual, uint8(estDepthLand))
+	test.That(t, right.GrayAt(255, 255).Y, test.ShouldEqual, uint8(estDepthNoData))
+
+	missing, err := d.tile(12, 0, 0)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, missing, test.ShouldBeNil)
+}
+
+func TestEstimatedDepthCacheKey(t *testing.T) {
+	key := func(r *ENCRenderer) string { return r.tileCacheKey(StyleWMS, false, false, nil) }
+	r := NewENCRenderer(logging.NewTestLogger(t))
+	plain := key(r)
+	test.That(t, plain, test.ShouldEqual, tileCacheKey(StyleWMS, false, false, nil))
+
+	dir := t.TempDir()
+	test.That(t, r.SetEstimatedDepthDir(dir), test.ShouldNotBeNil)
+	writeEstimate(t, dir, "a", 12, 1, 1, testCode)
+	test.That(t, r.SetEstimatedDepthDir(dir), test.ShouldBeNil)
+	a := key(r)
+	writeEstimate(t, dir, "b", 12, 1, 1, testCode)
+	test.That(t, r.SetEstimatedDepthDir(dir), test.ShouldBeNil)
+	test.That(t, a, test.ShouldNotEqual, plain)
+	test.That(t, key(r), test.ShouldNotEqual, a)
+}

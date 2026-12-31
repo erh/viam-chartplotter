@@ -49,6 +49,7 @@ boat's uplink.
 | `myboat_icon_path` | string | — | path to a custom boat icon |
 | `tile_server_base_url` | string | "" (same-origin; hosted server if `mongo_uri` unset) | base URL of a separate map+weather server the frontend fetches tiles+weather from, and that chart-data endpoints are proxied to when `mongo_uri` is unset. Empty = this instance serves its own. |
 | `chart_only` | bool | `false` | chart-extended (kiosk) mode: no boat/robot to connect to — the frontend skips the Viam connection and shows only the chart (no boat marker, AIS, nav, camera, or panels). Also auto-enabled when no host is resolvable. |
+| `estimated_depth_dir` | string | — | directory of satellite-estimated depth tiles, shown where there are only overview charts; see [`mapdata/satdepth`](mapdata/satdepth/README.md). Needs `mongo_uri` on the same instance. **Not for navigation.** |
 | `movement_sensor` | string | — | movement sensor for `/api/state` (position/heading/SOG) and the [anchor alarm](#anchor-alarm) |
 | `depth_sensor` | string | — | depth sensor; adds `depth_ft` to `/api/state` |
 | `route_sensor` | string | — | N2K route sensor (e.g. viamboat); feeds `/api/route` |
