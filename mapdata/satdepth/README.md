@@ -5,7 +5,7 @@ NOAA only has overview charts. The images show relative depth in clear water, an
 a boat's own soundings turn that into feet.
 
 **This is an estimate, not a survey, and not for navigation.** It can't see
-rocks, coral heads or anything narrower than about 20 m. Dark grass can read
+single rocks, coral heads or anything narrower than about 20 m. Dark grass can read
 too deep. It can't see the bottom past about 10 m, and leaves those areas to the
 chart underneath.
 
@@ -17,7 +17,14 @@ On the chart it:
   from any sounding;
 - keeps the overview's small islands and drying patches where it sees none;
 - is marked with a dot pattern, and with `~` in front of depths in feet;
+- outlines patches in up to 6 m that look like rock or reef in brown, with the
+  chart's `+` for a rock, and writes no estimated depth on them;
 - is never used for auto-routing.
+
+Rock and reef show as patches much darker in blue light than the bottom around
+them, but no darker in red. Dense grass can look the same, so some of the marks
+are grass. Smaller or deeper rocks aren't marked, so **no mark doesn't mean no
+rocks**.
 
 Where the boats have been, their own measured depths replace the estimate. Those
 have no dots, and black numbers with no `~`. They are what the sounder read,

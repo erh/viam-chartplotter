@@ -14,7 +14,7 @@ import rasterio
 from PIL import Image
 from rasterio.enums import Resampling
 from rasterio.warp import transform
-from scipy.ndimage import binary_erosion, distance_transform_edt, gaussian_filter, label, map_coordinates, maximum_filter, uniform_filter
+from scipy.ndimage import binary_dilation, binary_erosion, distance_transform_edt, gaussian_filter, label, map_coordinates, maximum_filter, median_filter, uniform_filter
 from scipy.spatial import cKDTree
 from sklearn.linear_model import HuberRegressor
 
@@ -34,6 +34,7 @@ MARGIN_M = 0.3      # taken off every estimate, to err shallow; twice that with 
 MIN_TIDE_HOURS = 200
 MIN_CELLS = 500     # soundings, or depths from neighbours, a tile needs for its own fit
 FAR = 101           # added to the code of an estimate that far out
+ROCKS_MAX_M = 6.0   # deeper, too little red light comes back to tell them from grass
 LAND, DEEP, NODATA = 253, 254, 255  # DEEP: the image shows no bottom
 
 
@@ -277,6 +278,23 @@ def tide(p):
     return t, amp[0] + amp[3] + amp[4]
 
 
+# --- rocks ---------------------------------------------------------------------
+
+def rocks(comp, code):
+    """Pixels that look like rock or reef: much darker in blue than the bottom
+    within 200 m, but no darker in red. A deeper spot is darker in both."""
+    step = 3
+    blue, green, red = (
+        b - np.kron(median_filter(np.nan_to_num(b[1::step, 1::step]), size=7), np.ones((step, step), "f4"))
+        for b in comp[:3])
+    m = (blue < -0.2) & (red - blue > 0.28) & (red > -0.03) & (comp[1] > 6.2)
+    m &= (code < ROCKS_MAX_M * 10) & ~binary_dilation(comp[3] > 900, iterations=2)
+    ids, _ = label(m, np.ones((3, 3)))
+    big = np.bincount(ids.ravel()) >= 2
+    big[0] = False
+    return big[ids]
+
+
 # --- depth ------------------------------------------------------------------
 
 def nearby_error(rows, cols, at_rows, at_cols, residual):
@@ -322,7 +340,7 @@ def borrow(comp, tr, crs, done, want=6000):
     e, n = tr[2] + (cc + 0.5) * tr[0], tr[5] + (rr + 0.5) * tr[4]
     corner = np.array([0, len(g) - 1, len(rr) - len(g), len(rr) - 1])
     out = []
-    for code, dtr, dcrs in done:
+    for code, dtr, dcrs, _ in done:
         def place(i):
             x, y = (e[i], n[i]) if dcrs == crs else map(np.array, transform(crs, dcrs, e[i], n[i]))
             return np.floor((y - dtr[5]) / dtr[4]).astype(int), np.floor((x - dtr[2]) / dtr[0]).astype(int)
@@ -409,7 +427,7 @@ def estimate(path, cells, done, general=None):
     alone = uniform_filter((hidden & ~land).astype("f4"), 41) > 0.95 * uniform_filter((~land).astype("f4"), 41)
     big &= (np.bincount(ids.ravel()) >= 400) | (np.bincount(ids.ravel(), alone.ravel()) == 0)
     code[land & (big[ids] | (uniform_filter(hidden.astype("f4"), 15) < 0.6))] = LAND
-    return code, tr, crs
+    return code, tr, crs, rocks(comp, code)
 
 
 def score(title, y, guess):
@@ -518,7 +536,7 @@ def measured_tiles(lat, lon, depth, estimate_tiles, zoom, est_zoom):
 def to_tiles(grid, zoom):
     """Cut one Sentinel-2 tile into map tiles, with each pixel's distance from the
     edge of the image so overlapping ones can be blended."""
-    code, tr, crs = grid
+    code, tr, crs = grid[:3]
     full = np.pad(code[::10, ::10] != NODATA, 1)
     inner = distance_transform_edt(full)[1:-1, 1:-1].astype("f4")
     corners = [(tr[2] + i * tr[0], tr[5] + j * tr[4]) for i in (0, SIZE) for j in (0, SIZE)]
@@ -552,6 +570,20 @@ def blend(a, b):
     mean = (va * wa + vb * wb) / np.maximum(wa + wb, 1e-6)
     v = np.where(depths & (wa + wb > 0), np.floor(mean), v).astype("u1")
     return v, np.where(depths, wa + wb, np.maximum(wa, wb))
+
+
+def rock_tiles(grids, zoom):
+    """Map tiles that are 0 on rocks and 1 on the rest of what was looked at."""
+    tiles = {}
+    marked = [(np.where(code == NODATA, NODATA, ~rock).astype("u1"), tr, crs) for code, tr, crs, rock in grids]
+    with ProcessPoolExecutor(6) as ex:
+        for got in ex.map(to_tiles, marked, [zoom] * len(marked)):
+            for k, (v, w) in got.items():
+                if k in tiles:
+                    v0, w0 = tiles[k]
+                    v, w = np.where(w0 >= w, v0, v), np.maximum(w0, w)
+                tiles[k] = v, w
+    return {k: v for k, (v, _) in tiles.items() if (v == 0).any()}
 
 
 def far_from_soundings(lat, lon):
@@ -658,6 +690,7 @@ def build(job):
             for k, v in got.items():
                 tiles[k] = v if k not in tiles else blend(tiles[k], v)
     tiles = {k: v for k, (v, _) in tiles.items()}
+    write_pyramid(rock_tiles(grids, zoom), out / "rocks", zoom, 0)
     write_pyramid(measured_tiles(lat, lon, depth, tiles, zoom + 1, zoom), out / "measured", zoom + 1, 0)
     # One zoom out, the second shallowest of four pixels.
     write_pyramid({k: v for k, v in tiles.items() if (v <= LAND).any()}, out, zoom, 1, far_from_soundings(lat, lon))

@@ -158,7 +158,7 @@ func TestMeasuredDepthReplacesEstimate(t *testing.T) {
 
 	detailed := func(px, py float64) bool { return true }
 	dc := gg.NewContext(256, 256)
-	drawEstimatedSoundings(dc, r.estimatedTile(z, x, y), r.measuredTile(z, x, y), detailed)
+	drawEstimatedSoundings(dc, r.estimatedTile(z, x, y), r.measuredTile(z, x, y), nil, detailed)
 	_, _, _, a := dc.Image().At(32, 32).RGBA()
 	test.That(t, a, test.ShouldEqual, uint32(0))
 }
@@ -316,4 +316,46 @@ func TestEstimatedDepthPicksUpNewBuild(t *testing.T) {
 	test.That(t, os.Remove(dir), test.ShouldBeNil)
 	r.estDepth.checked.Store(0)
 	test.That(t, r.estDepth.current(), test.ShouldNotBeNil)
+}
+
+func TestEstimatedDepthRocks(t *testing.T) {
+	const z, x, y = 13, 2344, 3518
+	dir := t.TempDir()
+	writeEstimate(t, dir, "a", z, x, y, func(px, py int) uint8 { return 30 })
+	writeEstimate(t, filepath.Join(dir, "rocks"), "", z, x, y, func(px, py int) uint8 {
+		if px >= 10 && px < 60 && py >= 10 && py < 60 {
+			return 0
+		}
+		return 1
+	})
+	r := NewENCRenderer(logging.NewTestLogger(t))
+	test.That(t, r.SetEstimatedDepthDir(dir), test.ShouldBeNil)
+
+	img := renderFills(t, r, z, x, y, RenderOptions{SafeDepthM: 2, areasOnly: true})
+	test.That(t, isColor(img, 10, 30, s52CHBRN), test.ShouldBeTrue) // the outline
+	test.That(t, isColor(img, 40, 40, s52CHBLK), test.ShouldBeTrue) // a "+"
+	test.That(t, isColor(img, 100, 40, s52CHBLK), test.ShouldBeFalse)
+
+	// No estimated depth is written on the rocks, but there is one beside them.
+	soundings := renderFills(t, r, z, x, y, RenderOptions{SafeDepthM: 2, overlayOnly: true})
+	ink := func(x0 int) (n int) {
+		for py := 20; py < 45; py++ {
+			for px := x0; px < x0+40; px++ {
+				if _, _, _, a := soundings.At(px, py).RGBA(); a > 0 {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	test.That(t, ink(12), test.ShouldEqual, 0)
+	test.That(t, ink(76), test.ShouldBeGreaterThan, 0)
+
+	// A more detailed chart covers them.
+	x0, y0, x1, y1 := tileBBoxMercator(tileXYZ{x: x, y: y, z: z})
+	minLon, minLat := mercToLonLat(x0, y0)
+	maxLon, maxLat := mercToLonLat(x1, y1)
+	img = renderFills(t, r, z, x, y, RenderOptions{SafeDepthM: 2, areasOnly: true},
+		square("US4", "LNDARE", 80000, minLon-.01, minLat-.01, maxLon+.01, maxLat+.01))
+	test.That(t, isColor(img, 40, 40, s52LANDA), test.ShouldBeTrue)
 }
