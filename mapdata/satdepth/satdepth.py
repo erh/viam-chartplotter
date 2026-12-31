@@ -28,7 +28,7 @@ MAX_FIT_M = 12.0    # the colour stops changing with depth around here
 MAX_SHOWN_M = 10.0  # and errors grow before that
 VISIBLE_LN_GREEN = 5.9  # darker green than this is water too deep to see through
 MARGIN_M = 0.3      # taken off every estimate, to err shallow
-LAND, NODATA = 253, 255
+LAND, DEEP, NODATA = 253, 254, 255  # DEEP: the image shows no bottom
 
 
 def get(url):
@@ -110,8 +110,15 @@ def images(tile, out, count, years):
 
 # --- soundings --------------------------------------------------------------
 
-def read_soundings(paths):
-    rows = [np.loadtxt(gzip.open(p, "rt"), delimiter=",", skiprows=1) for p in paths]
+def read_soundings(specs, transducer=0.0):
+    """Read files given as PATH or PATH@METRES, the boat's own transducer depth.
+    Depths come back measured from the waterline."""
+    rows = []
+    for spec in specs:
+        path, _, below = spec.partition("@")
+        a = np.loadtxt(gzip.open(path, "rt"), delimiter=",", skiprows=1, ndmin=2)
+        a[:, 3] += float(below) if below else transducer
+        rows.append(a)
     return np.vstack(rows)
 
 
@@ -251,6 +258,7 @@ def estimate(path, lat, lon, depth, done):
     deep = uniform_filter((np.nan_to_num(d, nan=99) > MAX_SHOWN_M).astype("f4"), 25) > 0.4
     hidden = (d > MAX_SHOWN_M) | ((~seen | deep) & (d > 3)) | ~np.isfinite(d) | (comp[4] < 3)
     code = np.where(hidden, NODATA, np.floor(np.clip(np.nan_to_num(d), 0, MAX_SHOWN_M) * 10)).astype("u1")
+    code[hidden & (comp[4] >= 3) & np.isfinite(d)] = DEEP
     # The rim of an image has half-empty pixels that look like land, and so does
     # a stray boat or breaker in deep water.
     inside = binary_erosion(comp[5] >= 3, iterations=10, border_value=1)
@@ -268,10 +276,64 @@ def lonlat(z, px, py):
     return px / n * 360 - 180, np.degrees(np.arctan(np.sinh(np.pi * (1 - 2 * py / n))))
 
 
+def tile_pixel(lat, lon, zoom):
+    n = 256 * 2.0 ** zoom
+    y = (1 - np.arcsinh(np.tan(np.radians(lat))) / np.pi) / 2 * n
+    return ((lon + 180) / 360 * n).astype(int), y.astype(int)
+
+
+def write_pyramid(tiles, out, zoom, keep):
+    """Write tiles and every zoom above them. keep picks which of four sorted
+    pixels, shallowest first, stands for them one zoom out."""
+    names = []
+    for z in range(zoom, 6, -1):
+        for (tx, ty), v in tiles.items():
+            d = out / str(z) / str(tx)
+            d.mkdir(parents=True, exist_ok=True)
+            Image.fromarray(v).save(d / f"{ty}.png", optimize=True)
+        names.append(f"z{z}:{len(tiles)}")
+        up = {}
+        for (tx, ty), v in tiles.items():
+            q = np.sort(v.reshape(128, 2, 128, 2).swapaxes(1, 2).reshape(128, 128, 4), 2)
+            up.setdefault((tx // 2, ty // 2), np.full((256, 256), NODATA, "u1"))[
+                ty % 2 * 128:ty % 2 * 128 + 128, tx % 2 * 128:tx % 2 * 128 + 128] = q[:, :, keep]
+        tiles = up
+    print(out.name, "tiles", *names)
+
+
+def measured_tiles(lat, lon, depth, estimate_tiles, zoom, est_zoom):
+    """The boats' own depths, one per pixel, leaving out readings of a few metres
+    where the satellite sees no bottom: sounders invent those in deep water."""
+    px, py = tile_pixel(lat, lon, zoom)
+    ex, ey = tile_pixel(lat, lon, est_zoom)
+    deep = np.zeros(len(lat), bool)
+    keys = (ex // 256) * 10 ** 6 + ey // 256
+    for k in np.unique(keys):
+        v = estimate_tiles.get((int(k // 10 ** 6), int(k % 10 ** 6)))
+        if v is not None:
+            m = keys == k
+            deep[m] = v[ey[m] % 256, ex[m] % 256] == DEEP
+    false = deep & (depth < 6)
+    ok = ~false & (depth > 0) & (depth <= 20)
+    cell, inv = np.unique(px[ok] * 10 ** 9 + py[ok], return_inverse=True)
+    parts = np.split(np.argsort(inv), np.cumsum(np.bincount(inv))[:-1])
+    d = depth[ok]
+    val = np.array([np.median(d[p]) for p in parts])
+    print(f"measured: {len(cell)} spots, {false.sum()} readings dropped as false bottoms")
+    tiles = {}
+    for c, v in zip(cell, np.floor(val * 10).astype("u1")):
+        cx, cy = int(c // 10 ** 9), int(c % 10 ** 9)
+        for x in range(cx - 1, cx + 2):  # soundings sit on an 11 m grid, a bit over a pixel
+            for y in range(cy - 1, cy + 2):
+                t = tiles.setdefault((x // 256, y // 256), np.full((256, 256), NODATA, "u1"))
+                t[y % 256, x % 256] = min(t[y % 256, x % 256], v)
+    return tiles
+
+
 def build(work, paths, tide_file, transducer, out, zoom):
-    p = read_soundings(paths)
+    p = read_soundings(paths, transducer)
     t = json.loads(tide_file.read_text())
-    depth = p[:, 3] + transducer - tide_basis(p[:, 2] + 0.5) @ np.array(t["coef"]) - t["z0"]
+    depth = p[:, 3] - tide_basis(p[:, 2] + 0.5) @ np.array(t["coef"]) - t["z0"]
     grids, checks = [], []
     for f in sorted(work.glob("*.npz"), key=lambda f: -soundings_in(f, p[:, 0], p[:, 1])):
         got = estimate(f, p[:, 0], p[:, 1], depth, grids)
@@ -307,21 +369,10 @@ def build(work, paths, tide_file, transducer, out, zoom):
                     old = tiles.get((tx, ty))
                     # Where two images overlap, keep the shallower. No data loses, land yields to water.
                     tiles[(tx, ty)] = v if old is None else np.minimum(old, v)
-    names = []
-    for z in range(zoom, 6, -1):
-        for (tx, ty), v in tiles.items():
-            d = out / str(z) / str(tx)
-            d.mkdir(parents=True, exist_ok=True)
-            Image.fromarray(v).save(d / f"{ty}.png", optimize=True)
-        names.append(f"z{z}:{len(tiles)}")
-        up = {}
-        for (tx, ty), v in tiles.items():
-            q = np.sort(v.reshape(128, 2, 128, 2).swapaxes(1, 2).reshape(128, 128, 4), 2)
-            up.setdefault((tx // 2, ty // 2), np.full((256, 256), NODATA, "u1"))[
-                ty % 2 * 128:ty % 2 * 128 + 128, tx % 2 * 128:tx % 2 * 128 + 128] = q[:, :, 1]  # second shallowest
-        tiles = up
+    write_pyramid(measured_tiles(p[:, 0], p[:, 1], depth, tiles, zoom + 1, zoom), out / "measured", zoom + 1, 0)
+    # One zoom out, the second shallowest of four pixels.
+    write_pyramid({k: v for k, v in tiles.items() if (v <= LAND).any()}, out, zoom, 1)
     (out / "VERSION").write_text(json.dumps({"soundings": len(p), "made": str(np.datetime64("now"))}) + "\n")
-    print("tiles", *names)
 
 
 def main():
@@ -339,7 +390,7 @@ def main():
     a.add_argument("soundings", nargs="+")
     a.add_argument("--work", type=Path, required=True)
     a.add_argument("--tide", type=Path, required=True)
-    a.add_argument("--transducer", type=float, required=True, help="metres below the waterline")
+    a.add_argument("--transducer", type=float, default=0.0, help="metres below the waterline, for files without their own")
     a.add_argument("--out", type=Path, required=True)
     a.add_argument("--zoom", type=int, default=13)
     o = ap.parse_args()

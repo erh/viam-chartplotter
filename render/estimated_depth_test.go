@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/beetlebugorg/s57/pkg/s57"
+	"github.com/fogleman/gg"
 	"go.viam.com/rdk/logging"
 	"go.viam.com/test"
 )
@@ -118,6 +119,48 @@ func TestEstimatedDepthSoundings(t *testing.T) {
 	})
 	test.That(t, covered(100, 60), test.ShouldBeTrue)
 	test.That(t, covered(100, 200), test.ShouldBeFalse)
+}
+
+func TestMeasuredDepthReplacesEstimate(t *testing.T) {
+	const z, x, y = 13, 2344, 3518
+	dir := t.TempDir()
+	writeEstimate(t, dir, "a", z, x, y, func(px, py int) uint8 { return 150 })
+	// A track 1.5 m deep down the middle of the left column of labels.
+	writeEstimate(t, filepath.Join(dir, "measured"), "", z, x, y, func(px, py int) uint8 {
+		if px >= 30 && px < 34 {
+			return 15
+		}
+		return estDepthNoData
+	})
+	r := NewENCRenderer(logging.NewTestLogger(t))
+	test.That(t, r.SetEstimatedDepthDir(dir), test.ShouldBeNil)
+
+	img := renderFills(t, r, z, x, y, RenderOptions{SafeDepthM: 2, areasOnly: true})
+	test.That(t, isColor(img, 32, 100, s52DEPVS), test.ShouldBeTrue)
+	test.That(t, isColor(img, 33, 100, s52DEPVS), test.ShouldBeTrue)
+	test.That(t, isColor(img, 50, 101, s52DEPDW), test.ShouldBeTrue)
+
+	img = renderFills(t, r, z, x, y, RenderOptions{SafeDepthM: 2, overlayOnly: true})
+	count := func(x0, x1 int, c color.RGBA) (n int) {
+		for py := range 256 {
+			for px := x0; px < x1; px++ {
+				if isColor(img, px, py, c) {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	test.That(t, count(0, 64, s52SNDG2), test.ShouldBeGreaterThan, 0) // measured, in black
+	test.That(t, count(0, 64, s52SNDG1), test.ShouldEqual, 0)         // instead of the estimate
+	test.That(t, count(64, 256, s52SNDG1), test.ShouldBeGreaterThan, 0)
+	test.That(t, count(64, 256, s52SNDG2), test.ShouldEqual, 0)
+
+	detailed := func(px, py float64) bool { return true }
+	dc := gg.NewContext(256, 256)
+	r.drawEstimatedSoundings(dc, z, x, y, detailed)
+	_, _, _, a := dc.Image().At(32, 32).RGBA()
+	test.That(t, a, test.ShouldEqual, uint32(0))
 }
 
 func TestEstimatedDepthKeepsMissedShoals(t *testing.T) {

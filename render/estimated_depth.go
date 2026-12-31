@@ -26,13 +26,16 @@ import (
 // of the codes below. A VERSION file names the build, so a new one gets its own
 // tile cache. See mapdata/satdepth/README.md for how to build it.
 //
+// A measured/ directory inside it holds the boats' own soundings as a second
+// pyramid. Those replace the estimate along the tracks.
+//
 // It is an estimate, not a survey. It only paints over overview charts, any more
 // detailed chart covers it, it is marked with dots and "~" depths, and nothing
 // but the renderer reads it: auto-routing does not.
 const (
 	estDepthMaxDM  = 200 // deepest depth stored, 20 m
 	estDepthLand   = 253
-	estDepthNoData = 255 // also used where the bottom can't be seen
+	estDepthNoData = 255 // 254 is where the bottom can't be seen
 
 	// estDepthOverviewScale is the compilation scale a chart has to be coarser
 	// than for the estimate to paint over it. NOAA's coastal cells go up to
@@ -51,22 +54,23 @@ const (
 )
 
 type estimatedDepth struct {
-	dir     string
-	maxZoom int
-	version string
-	missed  sync.Map // feature id -> bool, see estimateMisses
+	depthPyramid
+	measured *depthPyramid // the boats' own soundings, in the same format; may be nil
+	version  string
+	missed   sync.Map // feature id -> bool, see estimateMisses
 }
 
-func openEstimatedDepth(dir string) (*estimatedDepth, error) {
-	v, err := os.ReadFile(filepath.Join(dir, "VERSION"))
-	if err != nil {
-		return nil, fmt.Errorf("estimated depth: %w", err)
-	}
+type depthPyramid struct {
+	dir     string
+	maxZoom int
+}
+
+func openDepthPyramid(dir string) (*depthPyramid, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, fmt.Errorf("estimated depth: %w", err)
 	}
-	d := &estimatedDepth{dir: dir, maxZoom: -1}
+	d := &depthPyramid{dir: dir, maxZoom: -1}
 	for _, e := range entries {
 		if z, err := strconv.Atoi(e.Name()); err == nil && e.IsDir() && z >= 0 && z <= estDepthMaxNativeZoom {
 			d.maxZoom = max(d.maxZoom, z)
@@ -75,9 +79,32 @@ func openEstimatedDepth(dir string) (*estimatedDepth, error) {
 	if d.maxZoom < 0 {
 		return nil, fmt.Errorf("estimated depth: no zoom directories in %q", dir)
 	}
+	return d, nil
+}
+
+func openEstimatedDepth(dir string) (*estimatedDepth, error) {
+	v, err := os.ReadFile(filepath.Join(dir, "VERSION"))
+	if err != nil {
+		return nil, fmt.Errorf("estimated depth: %w", err)
+	}
+	p, err := openDepthPyramid(dir)
+	if err != nil {
+		return nil, err
+	}
+	d := &estimatedDepth{depthPyramid: *p}
+	if m := filepath.Join(dir, "measured"); dirExists(m) {
+		if d.measured, err = openDepthPyramid(m); err != nil {
+			return nil, err
+		}
+	}
 	sum := sha256.Sum256([]byte(strings.TrimSpace(string(v))))
 	d.version = hex.EncodeToString(sum[:4])
 	return d, nil
+}
+
+func dirExists(dir string) bool {
+	st, err := os.Stat(dir)
+	return err == nil && st.IsDir()
 }
 
 // SetEstimatedDepthDir attaches a pyramid of estimated depths. Call it before
@@ -93,7 +120,7 @@ func (r *ENCRenderer) SetEstimatedDepthDir(dir string) error {
 
 // tile returns the depth codes for a tile, or nil where there are none. Past the
 // native zoom it enlarges the ancestor tile.
-func (d *estimatedDepth) tile(z, x, y int) (*image.Gray, error) {
+func (d *depthPyramid) tile(z, x, y int) (*image.Gray, error) {
 	shift := max(z-d.maxZoom, 0)
 	f, err := os.Open(filepath.Join(d.dir, strconv.Itoa(z-shift), strconv.Itoa(x>>shift), strconv.Itoa(y>>shift)+".png"))
 	if os.IsNotExist(err) {
@@ -130,13 +157,15 @@ func (d *estimatedDepth) tile(z, x, y int) (*image.Gray, error) {
 
 // drawEstimatedDepth paints the estimate for a tile's area pass.
 func (r *ENCRenderer) drawEstimatedDepth(dc *gg.Context, z, x, y int, safeDepthM float64, transparentLand bool) {
-	g := r.estimatedTile(z, x, y)
-	if g == nil {
-		return
-	}
+	g, m := r.estimatedTile(z, x, y), r.measuredTile(z, x, y)
 	for py := range 256 {
 		for px := range 256 {
-			v := g.Pix[py*g.Stride+px]
+			v := depthCode(g, px, py)
+			if d := depthCode(m, px, py); d <= estDepthMaxDM {
+				dc.SetColor(estimatedDepthFill(float64(d)/10, safeDepthM))
+				dc.SetPixel(px, py)
+				continue
+			}
 			switch {
 			case v == estDepthLand:
 				if transparentLand {
@@ -171,26 +200,51 @@ func estimatedDepthFill(depthM, safeDepthM float64) color.RGBA {
 	}
 }
 
-// drawEstimatedSoundings writes "~" depths in feet over the estimate. covered
-// reports whether a more detailed chart owns the point.
+func depthCode(g *image.Gray, px, py int) uint8 {
+	if g == nil {
+		return estDepthNoData
+	}
+	return g.Pix[py*g.Stride+px]
+}
+
+func depthFeet(code uint8) int { return int(math.Floor(float64(code) / 10 * feetPerMetre)) }
+
+// drawEstimatedSoundings writes depths in feet: black for one a boat measured,
+// gray with "~" for the estimate. covered reports whether a more detailed chart
+// owns the point.
 func (r *ENCRenderer) drawEstimatedSoundings(dc *gg.Context, z, x, y int, covered func(px, py float64) bool) {
 	if z < estDepthLabelMinZoom {
 		return
 	}
-	g := r.estimatedTile(z, x, y)
-	if g == nil {
+	g, m := r.estimatedTile(z, x, y), r.measuredTile(z, x, y)
+	if g == nil && m == nil {
 		return
 	}
 	dc.SetFontFace(basicfont.Face7x13)
-	dc.SetColor(s52SNDG1)
-	const step, half = 64, 6
-	for cy := step / 2; cy < 256; cy += step {
-		for cx := step / 2; cx < 256; cx += step {
-			// The shoalest depth around the label, so it never hides a bar.
-			shoalest, land := estDepthNoData, false
+	const step, half, edge = 64, 6, 10
+	for y0 := 0; y0 < 256; y0 += step {
+		for x0 := 0; x0 < 256; x0 += step {
+			// The shoalest measured depth in this square, where it was measured,
+			// but clear of the tile's edge so the number isn't cut off.
+			best, bx, by := uint8(estDepthNoData), 0, 0
+			for py := max(y0, edge); py < min(y0+step, 256-edge); py++ {
+				for px := max(x0, edge); px < min(x0+step, 256-edge); px++ {
+					if v := depthCode(m, px, py); v < best {
+						best, bx, by = v, px, py
+					}
+				}
+			}
+			if best <= estDepthMaxDM && !covered(float64(bx), float64(by)) {
+				dc.SetColor(s52SNDG2)
+				dc.DrawStringAnchored(strconv.Itoa(depthFeet(best)), float64(bx), float64(by), 0.5, 0.5)
+				continue
+			}
+			// The shoalest estimate around the label, so it never hides a bar.
+			cx, cy := x0+step/2, y0+step/2
+			shoalest, land := uint8(estDepthNoData), false
 			for py := cy - half; py <= cy+half; py++ {
 				for px := cx - half; px <= cx+half; px++ {
-					v := int(g.Pix[py*g.Stride+px])
+					v := depthCode(g, px, py)
 					shoalest = min(shoalest, v)
 					land = land || v == estDepthLand
 				}
@@ -198,8 +252,8 @@ func (r *ENCRenderer) drawEstimatedSoundings(dc *gg.Context, z, x, y int, covere
 			if land || shoalest > estDepthMaxDM || covered(float64(cx), float64(cy)) {
 				continue
 			}
-			ft := int(math.Floor(float64(shoalest) / 10 * feetPerMetre))
-			dc.DrawStringAnchored(fmt.Sprintf("~%d", ft), float64(cx), float64(cy), 0.5, 0.5)
+			dc.SetColor(s52SNDG1)
+			dc.DrawStringAnchored(fmt.Sprintf("~%d", depthFeet(shoalest)), float64(cx), float64(cy), 0.5, 0.5)
 		}
 	}
 }
@@ -216,7 +270,18 @@ func (r *ENCRenderer) estimatedTile(z, x, y int) *image.Gray {
 	if r.estDepth == nil {
 		return nil
 	}
-	g, err := r.estDepth.tile(z, x, y)
+	return r.depthTile(&r.estDepth.depthPyramid, z, x, y)
+}
+
+func (r *ENCRenderer) measuredTile(z, x, y int) *image.Gray {
+	if r.estDepth == nil || r.estDepth.measured == nil {
+		return nil
+	}
+	return r.depthTile(r.estDepth.measured, z, x, y)
+}
+
+func (r *ENCRenderer) depthTile(d *depthPyramid, z, x, y int) *image.Gray {
+	g, err := d.tile(z, x, y)
 	if err != nil && r.logger != nil {
 		r.logger.Warnf("%v", err)
 	}

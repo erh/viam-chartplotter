@@ -16,14 +16,17 @@ On the chart it:
 - is marked with a dot pattern, and with `~` in front of depths in feet;
 - is never used for auto-routing.
 
+Where the boats have been, their own measured depths replace the estimate. Those
+have no dots, and black numbers with no `~`. They are what the sounder read,
+corrected for the transducer and tide, and only true along the track itself.
+
 ## Making one
 
 ```
 pip install numpy scipy scikit-learn rasterio pillow
 ./satdepth.py images 18RTN --work work --years 2025 2026   # once per Sentinel-2 tile
 ./satdepth.py tide boat1.csv.gz --out tide.json
-./satdepth.py build boat1.csv.gz boat2.csv.gz --work work --tide tide.json \
-    --transducer 1.52 --out satdepth
+./satdepth.py build boat1.csv.gz@1.52 boat2.csv.gz@0.9 --work work --tide tide.json --out satdepth
 ```
 
 Tiles the boats hardly visited borrow depths from finished tiles they overlap, so
@@ -41,6 +44,9 @@ false readings:
 | hour | whole hours since any fixed UTC time, the same for every file |
 | depth | metres below the transducer |
 | n | readings behind the row |
+
+The number after `@` is how far that boat's transducer is below the waterline, in
+metres. To add a boat, add its file and build again.
 
 Soundings show where a boat has been, so don't commit them.
 
