@@ -22,6 +22,7 @@ func TestDepthSyncConfig(t *testing.T) {
 	for raw, ok := range map[string]bool{
 		`{"dir":"/d","regions":[{"name":"bahamas"}],"boats":[` + boat + `,"transducer_m":1.52}]}`:                     true,
 		`{"dir":"/d","regions":[{"name":"bvi","bbox":[-64.9,18.2,-64.2,18.8]}],"boats":[` + boat + `}]}`:              true,
+		`{"dir":"/d","mongo_uri":"mongodb://h","regions":[{"name":"bahamas"}],"boats":[` + boat + `}]}`:              true,
 		`{"dir":"d","regions":[{"name":"bahamas"}],"boats":[` + boat + `}]}`:                                          false,
 		`{"dir":"/d","regions":[{"name":"nowhere"}],"boats":[` + boat + `}]}`:                                         false,
 		`{"dir":"/d","regions":[],"boats":[` + boat + `}]}`:                                                           false,

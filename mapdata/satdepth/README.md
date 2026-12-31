@@ -70,6 +70,15 @@ columns, already cleaned of false readings:
 | depth | metres below the transducer |
 | n | readings behind the row |
 
+`"charted": "charted.csv"` in the job adds soundings from detailed charts, as
+`lat,lon,depth` with depths from the chart's datum. `depthsync` makes that file
+when it has a `mongo_uri`. They only calibrate the images: they aren't drawn as
+measured depths, and the errors in the report are at the boats' soundings alone.
+
+Every estimate has a margin taken off, to err shallow. It is 0.3 m, or more where
+that would leave over 4% of the boats' soundings more than 1 m shallower than the
+map says. `report.json` has it as `margin_m`.
+
 Soundings show where a boat has been, so don't commit them.
 
 Point `estimated_depth_dir` on a chartplotter that has `mongo_uri`, or

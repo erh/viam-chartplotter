@@ -841,6 +841,7 @@ see](mapdata/satdepth/README.md).
 | `dir` | string | **required** | absolute path of a directory for everything it makes. Not a RAM disk: allow about 1 GB for each 110 km square |
 | `regions` | list | **required** | areas to map, below |
 | `boats` | list | **required** | boats whose soundings to use, below |
+| `mongo_uri` | string | — | a chart database filled by `datasync`. Soundings from its charts of 1:25,000 or finer are used beside the boats', which helps where the boats mostly sounded deep water |
 | `interval_hours` | int | `168` (a week) | how often to look for new soundings; after a failure it tries again within 6 hours |
 | `image_refresh_days` | int | `365` | how long to use satellite images before downloading newer ones, from this year and last |
 

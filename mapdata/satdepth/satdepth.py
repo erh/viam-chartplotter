@@ -32,7 +32,9 @@ MAX_FIT_M = 12.0    # the colour stops changing with depth around here
 MAX_SHOWN_M = 10.0  # and errors grow before that
 VISIBLE_LN_GREEN = 5.6  # deep water is 4.7 to 5.4 in every tile, and a bottom at 8 m about 6.4
 FAR_M = 2000        # this far from any sounding, the map also heeds NOAA's overview depths
-MARGIN_M = 0.3      # taken off every estimate, to err shallow; twice that with no soundings near
+MARGIN_M = 0.3      # least taken off every estimate, to err shallow; twice as much with no soundings near
+MAX_MARGIN_M = 1.0
+MAX_TOO_DEEP = 0.04 # the margin grows until this share of the boats' soundings, or fewer, is over 1 m too deep
 MIN_TIDE_HOURS = 200
 MIN_CELLS = 500     # soundings, or depths from neighbours, a tile needs for its own fit
 FAR = 101           # added to the code of an estimate that far out
@@ -437,6 +439,11 @@ def read_soundings(boats):
     return np.vstack(rows)
 
 
+def read_charted(path):
+    """Soundings from detailed charts, already from low water, as lat, lon, depth."""
+    return np.loadtxt(path, delimiter=",", skiprows=1, ndmin=2) if path else np.zeros((0, 3))
+
+
 def tide_basis(hour):
     a = np.radians(SPEEDS * np.asarray(hour)[:, None])
     return np.stack([np.cos(a), np.sin(a)], 2).reshape(len(a), -1)
@@ -531,7 +538,7 @@ def visible(comp, y, rr, cc):
     return x[use], y[use], rr[use], cc[use]
 
 
-def borrow(comp, tr, crs, done, want=6000):
+def borrow(comp, tr, crs, done, margin, want=6000):
     """Depths already worked out where this tile overlaps finished ones. They tie
     a tile the boats hardly visited to its neighbours, and hide the seam."""
     g = np.arange(4 * U, SIZE, 8 * U)
@@ -550,7 +557,7 @@ def borrow(comp, tr, crs, done, want=6000):
         i = np.nonzero((r >= 0) & (c >= 0) & (r < SIZE) & (c < SIZE))[0]
         v = code[r[i], c[i]]
         good = (v > 5) & (v < MAX_SHOWN_M * 10 - 10)
-        out.append(np.c_[rr[i][good], cc[i][good], v[good] / 10 + 0.05 + MARGIN_M])
+        out.append(np.c_[rr[i][good], cc[i][good], v[good] / 10 + 0.05 + margin])
     out = np.vstack(out) if out else np.zeros((0, 3))
     out = out[np.random.default_rng(0).permutation(len(out))[:want]]
     return visible(comp, out[:, 2], out[:, 0].astype(int), out[:, 1].astype(int))
@@ -573,7 +580,7 @@ def held_out(x, y, rr, cc):
     return guess
 
 
-def estimate(path, cells, done, general=None):
+def estimate(path, cells, done, margin, general=None):
     """Depth codes for a tile, or None if it has too few soundings and shares no
     shallow water with a finished tile. general, the fit to every sounded tile,
     is for those that never will."""
@@ -581,18 +588,17 @@ def estimate(path, cells, done, general=None):
     x, y, rr, cc = cells
     how = f"{len(y)} sounded cells"
     if len(y) < 1500:
-        bx, by, br, bc = borrow(comp, tr, crs, done)
+        bx, by, br, bc = borrow(comp, tr, crs, done, margin)
         x, y, rr, cc = np.vstack([x, bx]), np.r_[y, by], np.r_[rr, br], np.r_[cc, bc]
         how += f", {len(by)} from neighbours"
     near = y < MAX_FIT_M
     x, y, rr, cc = x[near], y[near], rr[near], cc[near]
-    margin = MARGIN_M
     if len(y) >= MIN_CELLS:
         m = fit(x, y)
     elif general is None:
         return None
     else:
-        m, margin = general, 2 * MARGIN_M
+        m, margin = general, 2 * margin
         how += ", so using the fit to all tiles"
     print(f"{path.stem}: {how}", flush=True)
 
@@ -629,9 +635,18 @@ def estimate(path, cells, done, general=None):
     return code, tr, crs, rocks(comp, code)
 
 
-def score(title, y, guess):
-    ok = np.isfinite(guess) & (guess - MARGIN_M < MAX_SHOWN_M)
-    y, g = y[ok], guess[ok] - MARGIN_M
+def safe_margin(y, guess):
+    """How much to take off so that few places are much shallower than the map says."""
+    for margin in np.arange(MARGIN_M, MAX_MARGIN_M, 0.1):
+        shown = np.isfinite(guess) & (guess - margin < MAX_SHOWN_M) & (y < 8)
+        if (guess - margin - y > 1)[shown].mean() <= MAX_TOO_DEEP:
+            return float(margin)
+    return MAX_MARGIN_M
+
+
+def score(title, y, guess, margin):
+    ok = np.isfinite(guess) & (guess - margin < MAX_SHOWN_M)
+    y, g = y[ok], guess[ok] - margin
     out = []
     print(title)
     print("true depth   points  typical error  90% within  >1 m too deep")
@@ -799,7 +814,7 @@ def far_from_soundings(lat, lon):
     return far
 
 
-def estimate_region(name, paths, p):
+def estimate_region(name, paths, p, charted):
     """Depth codes for a region's tiles, its soundings' depths at low water, and
     how the fit scored on places it wasn't shown."""
     print(f"--- {name}: {len(p)} soundings, {len(paths)} tiles", flush=True)
@@ -813,14 +828,27 @@ def estimate_region(name, paths, p):
         print("too few hours at anchor to work out the tide, so depths aren't corrected for it", flush=True)
 
     with ThreadPoolExecutor(4) as ex:
-        cells = dict(zip(paths, ex.map(lambda f: sounded_cells(f, p[:, 0], p[:, 1], depth), paths)))
+        boats = dict(zip(paths, ex.map(lambda f: sounded_cells(f, p[:, 0], p[:, 1], depth), paths)))
+        charts = dict(zip(paths, ex.map(lambda f: sounded_cells(f, *charted.T), paths)))
+    cells = {f: [np.concatenate(v) for v in zip(boats[f], charts[f])] for f in paths}
+    if len(charted):
+        report["chart_soundings"] = sum(len(charts[f][1]) for f in paths)
+        print(f"{report['chart_soundings']} spots from detailed charts", flush=True)
     paths = sorted(paths, key=lambda f: -len(cells[f][1]))
     known = [f for f in paths if len(cells[f][1]) >= MIN_CELLS]
     if not known:
         raise SystemExit(f"{name}: too few soundings in water the satellite can see the bottom of; "
                          f"one tile needs at least {MIN_CELLS} spots, and the most has {len(cells[paths[0]][1]) if paths else 0}")
-    y = np.concatenate([cells[f][1] for f in known])
-    report["near_soundings"] = score("In 5 km squares it wasn't shown:", y, np.concatenate([held_out(*cells[f]) for f in known]))
+
+    # Scored on the boats' soundings alone. A chart gives the shallowest depth
+    # around, and not to the pixel.
+    def at_boats(guess):
+        return np.concatenate([guess(f)[:len(boats[f][1])] for f in known])
+    y = at_boats(lambda f: cells[f][1])
+    guess = at_boats(lambda f: held_out(*cells[f]))
+    margin = report["margin_m"] = round(safe_margin(y, guess), 1)
+    print(f"taking off {margin} m", flush=True)
+    report["near_soundings"] = score("In 5 km squares it wasn't shown:", y, guess, margin)
 
     def pooled(leave_out=None):
         rng, xs, ys = np.random.default_rng(0), [], []
@@ -833,20 +861,20 @@ def estimate_region(name, paths, p):
         return fit(np.vstack(xs), np.concatenate(ys))
 
     if len(known) > 1:
-        report["unvisited"] = score("In whole tiles it wasn't shown:", y, np.concatenate(
-            [pooled(f).predict(cells[f][0][:, :3] - 6) for f in known]))
+        report["unvisited"] = score("In whole tiles it wasn't shown:", y, at_boats(
+            lambda f: pooled(f).predict(cells[f][0][:, :3] - 6)), margin)
     general, grids, waiting = pooled(), [], paths
     while waiting:
         later = []
         for f in waiting:
-            got = estimate(f, cells[f], grids)
+            got = estimate(f, cells[f], grids, margin)
             if got:
                 grids.append(got)
             else:
                 later.append(f)
         if len(later) == len(waiting):  # no neighbour can help any of them
             f = later.pop(0)
-            grids.append(estimate(f, cells[f], grids, general))
+            grids.append(estimate(f, cells[f], grids, margin, general))
         waiting = later
     return grids, depth, report
 
@@ -869,6 +897,7 @@ def build(job):
     images_of = fetch_all(regions, Path(job["images"]), job["years"], job.get("images_newer_than", 0))
     p = read_soundings(job["boats"])
     print(f"{len(p)} soundings from {len(job['boats'])} boats", flush=True)
+    charted = read_charted(job.get("charted"))
     grids, kept, reports, used = [], [], [], np.zeros(len(p), bool)
     for region, paths in zip(regions, images_of):
         if not paths:
@@ -876,7 +905,8 @@ def build(job):
         w, s, e, n = extent(paths)
         here = ~used & (p[:, 0] >= s) & (p[:, 0] <= n) & (p[:, 1] >= w) & (p[:, 1] <= e)
         used |= here
-        got, depth, report = estimate_region(region["name"], paths, p[here])
+        got, depth, report = estimate_region(region["name"], paths, p[here], charted[
+            (charted[:, 0] >= s) & (charted[:, 0] <= n) & (charted[:, 1] >= w) & (charted[:, 1] <= e)])
         grids += got
         kept.append(np.c_[p[here, :2], depth])
         reports.append(report)

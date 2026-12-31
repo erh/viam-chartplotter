@@ -9,11 +9,14 @@ import (
 	"sync"
 	"time"
 
+	"go.mongodb.org/mongo-driver/mongo"
+	mongoopts "go.mongodb.org/mongo-driver/mongo/options"
 	"go.viam.com/rdk/app"
 	"go.viam.com/rdk/components/generic"
 	"go.viam.com/rdk/logging"
 	"go.viam.com/rdk/resource"
 
+	"github.com/erh/viam-chartplotter/mapdata/noaa"
 	"github.com/erh/viam-chartplotter/mapdata/satdepth"
 )
 
@@ -40,6 +43,11 @@ type DepthSyncConfig struct {
 	Dir     string            `json:"dir"`
 	Regions []satdepth.Region `json:"regions"`
 	Boats   []DepthSyncBoat   `json:"boats"`
+
+	// MongoURI is a chart database, as filled by datasync, whose detailed charts'
+	// soundings are used too. They're the only shallow ones where boats rarely
+	// leave deep water.
+	MongoURI string `json:"mongo_uri,omitempty"`
 
 	// IntervalHours between looks for new soundings (default 168, a week).
 	IntervalHours int `json:"interval_hours,omitempty"`
@@ -245,6 +253,14 @@ func (d *depthSync) runOnce(ctx context.Context) error {
 	if name := boatToWaitFor(d.builder, failed); name != "" {
 		return fmt.Errorf("left the depths as they are, since there are no soundings from %s yet; see boatErrors", name)
 	}
+	if d.cfg.MongoURI != "" {
+		d.setDoing("getting soundings from charts")
+		n, err := d.fetchCharted(ctx)
+		if err != nil {
+			return fmt.Errorf("left the depths as they are, since the charts' soundings couldn't be read: %w", err)
+		}
+		d.logger.Infof("depthsync: %d soundings from detailed charts", n)
+	}
 	d.setDoing("building")
 	made, err := d.builder.Build(ctx, time.Now())
 	if err != nil {
@@ -256,6 +272,17 @@ func (d *depthSync) runOnce(ctx context.Context) error {
 		d.logger.Infof("depthsync: no new soundings")
 	}
 	return nil
+}
+
+func (d *depthSync) fetchCharted(ctx context.Context) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	client, err := mongo.Connect(ctx, mongoopts.Client().ApplyURI(d.cfg.MongoURI))
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = client.Disconnect(context.WithoutCancel(ctx)) }()
+	return d.builder.FetchCharted(ctx, noaa.OpenCollection(client.Database("osm")))
 }
 
 // boatToWaitFor returns a boat that failed before any of its soundings were
