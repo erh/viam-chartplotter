@@ -10,6 +10,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -222,6 +224,13 @@ func (r *ENCRenderer) drawEstimatedSoundings(dc *gg.Context, z, x, y int, covere
 	}
 	dc.SetFontFace(basicfont.Face7x13)
 	const step, half, edge = 64, 6, 10
+	type number struct {
+		x, y  int
+		code  uint8
+		text  string
+		color color.Color
+	}
+	var measured, estimated []number
 	for y0 := 0; y0 < 256; y0 += step {
 		for x0 := 0; x0 < 256; x0 += step {
 			// The shoalest measured depth in this square, where it was measured,
@@ -235,8 +244,7 @@ func (r *ENCRenderer) drawEstimatedSoundings(dc *gg.Context, z, x, y int, covere
 				}
 			}
 			if best < estDepthMaxDM && !covered(float64(bx), float64(by)) {
-				dc.SetColor(s52SNDG2)
-				dc.DrawStringAnchored(strconv.Itoa(depthFeet(best)), float64(bx), float64(by), 0.5, 0.5)
+				measured = append(measured, number{bx, by, best, strconv.Itoa(depthFeet(best)), s52SNDG2})
 				continue
 			}
 			// The shoalest estimate around the label, so it never hides a bar.
@@ -249,12 +257,21 @@ func (r *ENCRenderer) drawEstimatedSoundings(dc *gg.Context, z, x, y int, covere
 					land = land || v == estDepthLand
 				}
 			}
-			if land || shoalest > estDepthMaxDM || covered(float64(cx), float64(cy)) {
-				continue
+			if !land && shoalest <= estDepthMaxDM && !covered(float64(cx), float64(cy)) {
+				estimated = append(estimated, number{cx, cy, shoalest, fmt.Sprintf("~%d", depthFeet(shoalest)), s52SNDG1})
 			}
-			dc.SetColor(s52SNDG1)
-			dc.DrawStringAnchored(fmt.Sprintf("~%d", depthFeet(shoalest)), float64(cx), float64(cy), 0.5, 0.5)
 		}
+	}
+	// Measured first, shoalest first, skipping any that would overlap.
+	sort.SliceStable(measured, func(i, j int) bool { return measured[i].code < measured[j].code })
+	var placed []number
+	for _, n := range append(measured, estimated...) {
+		if slices.ContainsFunc(placed, func(p number) bool { return max(p.x-n.x, n.x-p.x) < 28 && max(p.y-n.y, n.y-p.y) < 16 }) {
+			continue
+		}
+		placed = append(placed, n)
+		dc.SetColor(n.color)
+		dc.DrawStringAnchored(n.text, float64(n.x), float64(n.y), 0.5, 0.5)
 	}
 }
 

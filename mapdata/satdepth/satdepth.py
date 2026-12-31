@@ -12,7 +12,7 @@ import rasterio
 from PIL import Image
 from rasterio.enums import Resampling
 from rasterio.warp import transform
-from scipy.ndimage import binary_erosion, label, map_coordinates, uniform_filter
+from scipy.ndimage import binary_erosion, label, map_coordinates, maximum_filter, uniform_filter
 from scipy.spatial import cKDTree
 from sklearn.linear_model import HuberRegressor
 
@@ -326,9 +326,28 @@ def write_pyramid(tiles, out, zoom, keep):
     print(out.name, "tiles", *names)
 
 
+def near_a_bank(ex, ey, estimate_tiles, reach=11):
+    """Whether the satellite sees land or a bottom within about 1.5 km."""
+    keys = np.array([k for k, v in estimate_tiles.items() if (v <= LAND).any()])
+    lo, hi = keys.min(0) - 1, keys.max(0) + 2
+    grid = np.zeros(((hi - lo)[1] * 32, (hi - lo)[0] * 32), bool)  # 8 pixels, about 140 m, to a square
+    for tx, ty in keys:
+        v = estimate_tiles[tx, ty] <= LAND
+        y, x = (ty - lo[1]) * 32, (tx - lo[0]) * 32
+        # Most of a square, so noise in deep water doesn't count.
+        grid[y:y + 32, x:x + 32] = v.reshape(32, 8, 32, 8).mean((1, 3)) > 0.5
+    grid = maximum_filter(grid, 2 * reach + 1)
+    x, y = ex // 8 - lo[0] * 32, ey // 8 - lo[1] * 32
+    ok = (x >= 0) & (y >= 0) & (x < grid.shape[1]) & (y < grid.shape[0])
+    out = np.zeros(len(ex), bool)
+    out[ok] = grid[y[ok], x[ok]]
+    return out
+
+
 def measured_tiles(lat, lon, depth, estimate_tiles, zoom, est_zoom):
-    """The boats' own depths, one per pixel, leaving out readings of a few metres
-    where the satellite sees no bottom: sounders invent those in deep water."""
+    """The boats' own depths, one per pixel. Sounders invent steady, believable
+    depths in very deep water, so leave out any far from water the satellite can
+    see the bottom of, and any shallow one where it sees none."""
     px, py = tile_pixel(lat, lon, zoom)
     ex, ey = tile_pixel(lat, lon, est_zoom)
     deep = np.zeros(len(lat), bool)
@@ -338,7 +357,7 @@ def measured_tiles(lat, lon, depth, estimate_tiles, zoom, est_zoom):
         if v is not None:
             m = keys == k
             deep[m] = v[ey[m] % 256, ex[m] % 256] == DEEP
-    false = deep & (depth < 6)
+    false = (deep & (depth < 8)) | ~near_a_bank(ex, ey, estimate_tiles)
     ok = ~false & (depth > 0)
     cell, inv = np.unique(px[ok] * 10 ** 9 + py[ok], return_inverse=True)
     parts = np.split(np.argsort(inv), np.cumsum(np.bincount(inv))[:-1])
