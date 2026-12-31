@@ -841,6 +841,7 @@ see](mapdata/satdepth/README.md).
 | `regions` | list | **required** | areas to map, below |
 | `boats` | list | **required** | boats whose soundings to use, below |
 | `interval_hours` | int | `168` (a week) | how often to look for new soundings; after a failure it tries again within 6 hours |
+| `image_refresh_days` | int | `365` | how long to use satellite images before downloading newer ones, from this year and last |
 
 Each of `regions`:
 
@@ -896,8 +897,8 @@ on a chartplotter on the same machine. It picks up new builds by itself.
 - It needs `python3` with `venv` (`python3-venv` on Debian and Ubuntu), and
   installs what else it needs in `dir`. One region's first build downloads its
   images, which took about 20 minutes for the Bahamas on a 24-core machine with
-  128 GB of memory. Later ones reuse them. To get newer images, delete `images`
-  in `dir`.
+  128 GB of memory. Later ones reuse them until
+  `image_refresh_days` is up.
 - A region needs a boat to have been there: at least 500 spots in clear water
   under about 10 m, in one 110 km square.
 - Everyone who can see the chart can see the measured depths, and so where the

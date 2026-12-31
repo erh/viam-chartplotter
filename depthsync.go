@@ -42,6 +42,10 @@ type DepthSyncConfig struct {
 
 	// IntervalHours between looks for new soundings (default 168, a week).
 	IntervalHours int `json:"interval_hours,omitempty"`
+
+	// ImageRefreshDays is how long to use satellite images before downloading
+	// newer ones (default 365).
+	ImageRefreshDays int `json:"image_refresh_days,omitempty"`
 }
 
 // DepthSyncBoat is a boat that captures position and depth to Viam's cloud.
@@ -101,6 +105,13 @@ func (c *DepthSyncConfig) interval() time.Duration {
 	return 7 * 24 * time.Hour
 }
 
+func (c *DepthSyncConfig) imagesFor() time.Duration {
+	if c.ImageRefreshDays > 0 {
+		return time.Duration(c.ImageRefreshDays) * 24 * time.Hour
+	}
+	return 365 * 24 * time.Hour
+}
+
 func (b *DepthSyncBoat) since(now time.Time) (time.Time, error) {
 	if b.Since == "" {
 		return now.AddDate(-3, 0, 0), nil
@@ -140,7 +151,7 @@ func newDepthSync(_ context.Context, _ resource.Dependencies, conf resource.Conf
 		logger: logger,
 		cfg:    cfg,
 		builder: &satdepth.Builder{
-			Dir: cfg.Dir, Regions: cfg.Regions, Logger: logger.Sublogger("build"),
+			Dir: cfg.Dir, Regions: cfg.Regions, Logger: logger.Sublogger("build"), ImagesFor: cfg.imagesFor(),
 		},
 		done: make(chan struct{}),
 		now:  make(chan struct{}, 1),

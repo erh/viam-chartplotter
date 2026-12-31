@@ -185,12 +185,15 @@ def images(tile, out, years, count=8):
     return True
 
 
-def fetch_images(names, out, years):
-    """The image file of a tile, downloaded if need be, or None if there is none.
-    names are what the tile may be called."""
+def fetch_images(names, out, years, newer_than):
+    """The image file of a tile, downloaded if there is none newer than a time, or
+    None if there are no images. names are what the tile may be called."""
     for t in names:
-        if (out / f"{t}.npz").exists():
-            return out / f"{t}.npz"
+        path = out / f"{t}.npz"
+        if path.exists():
+            if path.stat().st_mtime < newer_than:
+                images(t, out, years)
+            return path
     if (out / f"{names[0]}.none").exists():
         return None
     for t in names:
@@ -200,7 +203,7 @@ def fetch_images(names, out, years):
     return None
 
 
-def fetch_all(regions, out, years):
+def fetch_all(regions, out, years, newer_than):
     """Each region's image files. A tile in two regions goes to the first."""
     out.mkdir(parents=True, exist_ok=True)
     wanted = [(i, names) for i, region in enumerate(regions) for names in region_tiles(region)]
@@ -209,7 +212,7 @@ def fetch_all(regions, out, years):
     workers = int(min(4, max(1, ram // 24e9)))
     paths, seen = [[] for _ in regions], set()
     with ProcessPoolExecutor(workers, max_tasks_per_child=1) as ex:
-        jobs = [(i, ex.submit(fetch_images, names, out, years)) for i, names in wanted]
+        jobs = [(i, ex.submit(fetch_images, names, out, years, newer_than)) for i, names in wanted]
         for i, job in jobs:
             path = job.result()
             if path and path not in seen:
@@ -633,7 +636,7 @@ def extent(paths):
 
 def build(job):
     out, regions, zoom = Path(job["out"]), job["regions"], job.get("zoom", 13)
-    images_of = fetch_all(regions, Path(job["images"]), job["years"])
+    images_of = fetch_all(regions, Path(job["images"]), job["years"], job.get("images_newer_than", 0))
     p = read_soundings(job["boats"])
     print(f"{len(p)} soundings from {len(job['boats'])} boats", flush=True)
     grids, kept, reports, used = [], [], [], np.zeros(len(p), bool)

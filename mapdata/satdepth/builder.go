@@ -72,6 +72,8 @@ type Builder struct {
 	Regions []Region
 	Boats   []Boat
 	Logger  logging.Logger
+	// ImagesFor is how long to use an image before downloading newer ones.
+	ImagesFor time.Duration
 }
 
 // Score is how far off the estimate was in one range of depths, at soundings
@@ -135,11 +137,13 @@ func (r *Report) Check() error {
 }
 
 type job struct {
-	Images  string    `json:"images"`
-	Out     string    `json:"out"`
-	Years   []int     `json:"years"`
-	Regions []Region  `json:"regions"`
-	Boats   []jobBoat `json:"boats"`
+	Images string `json:"images"`
+	Out    string `json:"out"`
+	Years  []int  `json:"years"`
+	// NewerThan is a Unix time. Images from before it are downloaded again.
+	NewerThan int64     `json:"images_newer_than"`
+	Regions   []Region  `json:"regions"`
+	Boats     []jobBoat `json:"boats"`
 }
 
 type jobBoat struct {
@@ -152,8 +156,25 @@ func (b *Builder) SoundingsDir() string { return filepath.Join(b.Dir, "soundings
 
 func (b *Builder) current() string { return filepath.Join(b.Dir, "current") }
 
-// inputs identifies everything a build is made from but the images, which don't
-// change once downloaded.
+// oldImages reports whether any image is from before a time.
+func (b *Builder) oldImages(newerThan time.Time) (bool, error) {
+	files, err := filepath.Glob(filepath.Join(b.Dir, "images", "*.npz"))
+	if err != nil {
+		return false, err
+	}
+	for _, f := range files {
+		st, err := os.Stat(f)
+		if err != nil {
+			return false, err
+		}
+		if st.ModTime().Before(newerThan) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// inputs identifies everything a build is made from but the images.
 func (b *Builder) inputs() (string, error) {
 	h := sha256.New()
 	h.Write(script)
@@ -192,17 +213,23 @@ type rejection struct {
 }
 
 // Build makes new tiles and points current at them, unless they'd be the same as
-// last time or don't pass Report.Check. It returns whether it did.
+// last time or don't pass Report.Check. It returns whether it did. It downloads
+// new images first if the ones it has are too old.
 func (b *Builder) Build(ctx context.Context, now time.Time) (bool, error) {
 	inputs, err := b.inputs()
 	if err != nil {
 		return false, err
 	}
-	if old, err := os.ReadFile(filepath.Join(b.current(), inputsFile)); err == nil && string(old) == inputs {
+	newerThan := now.Add(-b.ImagesFor)
+	refresh, err := b.oldImages(newerThan)
+	if err != nil {
+		return false, err
+	}
+	if old, err := os.ReadFile(filepath.Join(b.current(), inputsFile)); err == nil && string(old) == inputs && !refresh {
 		return false, nil
 	}
 	rejected := filepath.Join(b.Dir, rejectedFile)
-	if raw, err := os.ReadFile(rejected); err == nil {
+	if raw, err := os.ReadFile(rejected); err == nil && !refresh {
 		var r rejection
 		if json.Unmarshal(raw, &r) == nil && r.Inputs == inputs {
 			return false, errors.New(r.Reason)
@@ -230,7 +257,7 @@ func (b *Builder) Build(ctx context.Context, now time.Time) (bool, error) {
 
 	j := job{
 		Images: filepath.Join(b.Dir, "images"), Out: tmp, Regions: b.Regions,
-		Years: []int{now.Year() - 1, now.Year()},
+		Years: []int{now.Year() - 1, now.Year()}, NewerThan: newerThan.Unix(),
 	}
 	for i := range b.Boats {
 		j.Boats = append(j.Boats, jobBoat{b.Boats[i].Dir(b.SoundingsDir()), b.Boats[i].TransducerM})

@@ -161,7 +161,7 @@ func TestReportCheck(t *testing.T) {
 
 func TestBuildPublishesOnlyGoodBuilds(t *testing.T) {
 	dir := t.TempDir()
-	b := &Builder{Dir: dir, Regions: []Region{{Name: "bahamas"}}, Boats: []Boat{{MachineID: "id"}}, Logger: logging.NewTestLogger(t)}
+	b := &Builder{Dir: dir, Regions: []Region{{Name: "bahamas"}}, Boats: []Boat{{MachineID: "id"}}, Logger: logging.NewTestLogger(t), ImagesFor: 365 * 24 * time.Hour}
 	// A stand-in for Python that writes the report it is told to.
 	bin := filepath.Join(dir, "venv", "bin")
 	test.That(t, os.MkdirAll(bin, 0o755), test.ShouldBeNil)
@@ -193,10 +193,22 @@ func TestBuildPublishesOnlyGoodBuilds(t *testing.T) {
 	test.That(t, made, test.ShouldBeFalse)
 	test.That(t, runs(), test.ShouldEqual, 1)
 
+	// Old images make it build again, though nothing else is new.
+	image := filepath.Join(dir, "images", "18RTN.npz")
+	test.That(t, os.MkdirAll(filepath.Dir(image), 0o755), test.ShouldBeNil)
+	test.That(t, os.WriteFile(image, nil, 0o600), test.ShouldBeNil)
+	test.That(t, os.Chtimes(image, now, now.AddDate(-2, 0, 0)), test.ShouldBeNil)
+	made, err = build("0.01", "a", now.Add(90*time.Minute))
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, made, test.ShouldBeTrue)
+	test.That(t, os.Chtimes(image, now, now), test.ShouldBeNil)
+	first, err = os.Readlink(b.current())
+	test.That(t, err, test.ShouldBeNil)
+
 	for range 2 { // the second time it remembers
 		_, err = build("0.3", "b", now.Add(2*time.Hour))
 		test.That(t, err, test.ShouldNotBeNil)
-		test.That(t, runs(), test.ShouldEqual, 2)
+		test.That(t, runs(), test.ShouldEqual, 3)
 	}
 	link, err := os.Readlink(b.current())
 	test.That(t, err, test.ShouldBeNil)
