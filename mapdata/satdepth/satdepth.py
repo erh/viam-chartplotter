@@ -26,6 +26,7 @@ BANDS = ("B02", "B03", "B04", "B08", "SCL")
 SPEEDS = np.array([28.9841042, 30.0, 28.4397295, 15.0410686, 13.9430356])  # M2 S2 N2 K1 O1
 MAX_FIT_M = 12.0    # the colour stops changing with depth around here
 MAX_SHOWN_M = 10.0  # and errors grow before that
+VISIBLE_LN_GREEN = 5.6  # deep water is 4.7 to 5.4 in every tile, and a bottom at 8 m about 6.4
 FAR_M = 10000       # this far from any sounding, the map also heeds NOAA's overview depths
 MARGIN_M = 0.3      # taken off every estimate, to err shallow; twice that with no soundings near
 MIN_CELLS = 500     # soundings, or depths from neighbours, a tile needs for its own fit
@@ -209,18 +210,9 @@ def sounded_cells(path, lat, lon, depth):
     return visible(comp, y, cells // SIZE, cells % SIZE)
 
 
-def visible_green(comp):
-    """The darkest green that still shows a bottom: a step above deep water, which
-    differs a little from one tile to the next."""
-    water = comp[1, ::15, ::15][(comp[3, ::15, ::15] < 500) & (comp[4, ::15, ::15] >= 3)]
-    if not len(water):
-        return 5.7
-    return float(np.clip(np.percentile(water, 5) + 0.4, 5.3, 5.7))
-
-
 def visible(comp, y, rr, cc):
     x = comp[:, rr, cc].T
-    use = (x[:, 4] >= 3) & np.isfinite(x).all(1) & (x[:, 1] > visible_green(comp))
+    use = (x[:, 4] >= 3) & np.isfinite(x).all(1) & (x[:, 1] > VISIBLE_LN_GREEN)
     return x[use], y[use], rr[use], cc[use]
 
 
@@ -299,7 +291,7 @@ def estimate(path, cells, done, general=None):
             d[i:i + 610] += map_coordinates(coarse, np.mgrid[i:i + 610, 0:SIZE] / 10, order=1)
     d -= margin
 
-    seen = uniform_filter((np.nan_to_num(comp[1]) > visible_green(comp)).astype("f4"), 15) > 0.7
+    seen = uniform_filter((np.nan_to_num(comp[1]) > VISIBLE_LN_GREEN).astype("f4"), 15) > 0.7
     # A patch is either mostly within reach or it is deep water with noise in it.
     deep = uniform_filter((np.nan_to_num(d, nan=99) > MAX_SHOWN_M).astype("f4"), 25) > 0.4
     known = np.isfinite(d) & (comp[4] >= 3)
@@ -393,7 +385,7 @@ def measured_tiles(lat, lon, depth, estimate_tiles, zoom, est_zoom):
         if v is not None:
             m = keys == k
             deep[m] = v[ey[m] % 256, ex[m] % 256] == DEEP
-    false = (deep & (depth < 8)) | ~near_a_bank(ex, ey, estimate_tiles)
+    false = (deep & (depth < 10)) | ~near_a_bank(ex, ey, estimate_tiles)
     ok = ~false & (depth > 0)
     cell, inv = np.unique(px[ok] * 10 ** 9 + py[ok], return_inverse=True)
     parts = np.split(np.argsort(inv), np.cumsum(np.bincount(inv))[:-1])
