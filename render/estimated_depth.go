@@ -35,6 +35,8 @@ import (
 // A measured/ directory inside it holds the boats' own soundings as a second
 // pyramid. Those replace the estimate along the tracks.
 //
+// A rocks/ directory is a third, with 0 where the bottom looks like rock or reef.
+//
 // It is an estimate, not a survey. It only paints over overview charts, any more
 // detailed chart covers it, it is marked with dots and "~" depths, and nothing
 // but the renderer reads it: auto-routing does not.
@@ -54,6 +56,7 @@ const (
 
 	estDepthMaxNativeZoom = 20
 	estDepthLabelMinZoom  = 13
+	estDepthRocksMinZoom  = 11
 
 	// Overview charts here can be off by several hundred metres, so a charted
 	// shoal counts as seen if the estimate has one this close.
@@ -67,6 +70,7 @@ const (
 type estimatedDepth struct {
 	depthPyramid
 	measured *depthPyramid // the boats' own soundings, in the same format; may be nil
+	rocks    *depthPyramid // 0 where the bottom looks like rock; may be nil
 	version  string
 	missed   sync.Map // feature id -> bool, see estimateMisses
 }
@@ -105,6 +109,11 @@ func openEstimatedDepth(dir string) (*estimatedDepth, error) {
 	d := &estimatedDepth{depthPyramid: *p, version: version}
 	if m := filepath.Join(dir, "measured"); dirExists(m) {
 		if d.measured, err = openDepthPyramid(m); err != nil {
+			return nil, err
+		}
+	}
+	if m := filepath.Join(dir, "rocks"); dirExists(m) {
+		if d.rocks, err = openDepthPyramid(m); err != nil {
 			return nil, err
 		}
 	}
@@ -250,6 +259,50 @@ func (r *ENCRenderer) drawEstimatedDepth(dc *gg.Context, g, m *image.Gray, safeD
 	}
 }
 
+// drawRocks tints where the bottom looks like rock or reef brown, with the
+// chart's "+" for a rock on it.
+func drawRocks(dc *gg.Context, rocks *image.Gray) {
+	if rocks == nil {
+		return
+	}
+	const cell, arm, apart = 16, 3, 10
+	tint := s52CHBRN
+	var marks []image.Point
+	for y0 := 0; y0 < 256; y0 += cell {
+		for x0 := 0; x0 < 256; x0 += cell {
+			// The rock nearest the middle of this square, so small ones get a mark.
+			best, at := math.MaxInt, image.Point{}
+			for py := y0; py < y0+cell; py++ {
+				for px := x0; px < x0+cell; px++ {
+					if depthCode(rocks, px, py) != 0 {
+						continue
+					}
+					under := color.RGBAModel.Convert(dc.Image().At(px, py)).(color.RGBA)
+					mix := func(a, b uint8) uint8 { return uint8((int(a)*3 + int(b)*2) / 5) }
+					dc.SetColor(color.RGBA{mix(under.R, tint.R), mix(under.G, tint.G), mix(under.B, tint.B), 255})
+					dc.SetPixel(px, py)
+					dx, dy := px-x0-cell/2, py-y0-cell/2
+					if d := dx*dx + dy*dy; d < best {
+						best, at = d, image.Pt(min(max(px, arm), 255-arm), min(max(py, arm), 255-arm))
+					}
+				}
+			}
+			if best < math.MaxInt && !slices.ContainsFunc(marks, func(m image.Point) bool {
+				return max(m.X-at.X, at.X-m.X) < apart && max(m.Y-at.Y, at.Y-m.Y) < apart
+			}) {
+				marks = append(marks, at)
+			}
+		}
+	}
+	dc.SetColor(s52CHBLK)
+	for _, m := range marks {
+		for i := -arm; i <= arm; i++ {
+			dc.SetPixel(m.X+i, m.Y)
+			dc.SetPixel(m.X, m.Y+i)
+		}
+	}
+}
+
 func estimatedDepthFill(depthM, safeDepthM float64) color.RGBA {
 	safe := math.Max(safeDepthM, s52ShallowContourM)
 	switch {
@@ -277,8 +330,8 @@ func depthFeet(code uint8) int { return int(math.Floor(float64(code) / 10 * feet
 
 // drawEstimatedSoundings writes depths in feet: black for one a boat measured,
 // gray with "~" for the estimate. covered reports whether a more detailed chart
-// owns the point.
-func drawEstimatedSoundings(dc *gg.Context, g, m *image.Gray, covered func(px, py float64) bool) {
+// owns the point. No estimate is written on rocks, as their tops can be shallower.
+func drawEstimatedSoundings(dc *gg.Context, g, m, rocks *image.Gray, covered func(px, py float64) bool) {
 	if g == nil && m == nil {
 		return
 	}
@@ -316,7 +369,7 @@ func drawEstimatedSoundings(dc *gg.Context, g, m *image.Gray, covered func(px, p
 					if d, ok := estimateDM(v); ok {
 						shoalest = min(shoalest, d)
 					}
-					land = land || v == estDepthLand
+					land = land || v == estDepthLand || depthCode(rocks, px, py) == 0
 				}
 			}
 			if !land && shoalest <= estDepthMaxDM && !covered(float64(cx), float64(cy)) {
@@ -359,6 +412,14 @@ func (r *ENCRenderer) measuredTile(z, x, y int) *image.Gray {
 		return nil
 	}
 	return r.depthTile(d.measured, z, x, y)
+}
+
+func (r *ENCRenderer) rocksTile(z, x, y int) *image.Gray {
+	d := r.estDepth.current()
+	if d == nil || d.rocks == nil || z < estDepthRocksMinZoom {
+		return nil
+	}
+	return r.depthTile(d.rocks, z, x, y)
 }
 
 func (r *ENCRenderer) depthTile(d *depthPyramid, z, x, y int) *image.Gray {

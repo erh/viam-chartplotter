@@ -1582,6 +1582,7 @@ func (r *ENCRenderer) drawENCTile(features []*mongoFeature, z, x, y int, opts Re
 		estimate = r.basinTile(estimate, z, minLon, minLat, maxLon, maxLat, project)
 	}
 	measured := r.measuredTile(z, x, y)
+	rocks := r.rocksTile(z, x, y)
 
 	// --- area pass: a single coarsest→finest pass (features are sorted that
 	// way) so the finest cell's polygon wins per pixel. This is what makes a
@@ -1597,6 +1598,7 @@ func (r *ENCRenderer) drawENCTile(features []*mongoFeature, z, x, y int, opts Re
 			if !estimateDrawn {
 				estimateDrawn = true
 				r.drawEstimatedDepth(dc, estimate, measured, safeDepthM, transparentLand)
+				drawRocks(dc, rocks)
 				// A shoal the overview charts and the estimate doesn't show
 				// stays on the map.
 				for _, f := range features {
@@ -1703,7 +1705,7 @@ func (r *ENCRenderer) drawENCTile(features []*mongoFeature, z, x, y int, opts Re
 	}
 
 	if (estimate != nil || measured != nil) && z >= estDepthLabelMinZoom {
-		drawEstimatedSoundings(dc, estimate, measured, r.chartCovers(features, project))
+		drawEstimatedSoundings(dc, estimate, measured, rocks, r.chartCovers(features, project))
 	}
 
 	// --- point pass --- (scale-windowed).
