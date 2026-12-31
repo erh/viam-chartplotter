@@ -254,34 +254,46 @@ func (r *ENCRenderer) drawEstimatedDepth(dc *gg.Context, g, m *image.Gray, safeD
 	}
 }
 
-// drawRocks outlines where the bottom looks like rock or reef and fills it with
-// the chart's "+" for a rock.
+// drawRocks tints where the bottom looks like rock or reef brown, with the
+// chart's "+" for a rock on it.
 func drawRocks(dc *gg.Context, rocks *image.Gray) {
 	if rocks == nil {
 		return
 	}
-	is := func(px, py int) bool {
-		return depthCode(rocks, min(max(px, 0), 255), min(max(py, 0), 255)) == 0
+	const cell, arm, apart = 16, 3, 10
+	tint := s52CHBRN
+	var marks []image.Point
+	for y0 := 0; y0 < 256; y0 += cell {
+		for x0 := 0; x0 < 256; x0 += cell {
+			// The rock nearest the middle of this square, so small ones get a mark.
+			best, at := math.MaxInt, image.Point{}
+			for py := y0; py < y0+cell; py++ {
+				for px := x0; px < x0+cell; px++ {
+					if depthCode(rocks, px, py) != 0 {
+						continue
+					}
+					under := color.RGBAModel.Convert(dc.Image().At(px, py)).(color.RGBA)
+					mix := func(a, b uint8) uint8 { return uint8((int(a)*3 + int(b)*2) / 5) }
+					dc.SetColor(color.RGBA{mix(under.R, tint.R), mix(under.G, tint.G), mix(under.B, tint.B), 255})
+					dc.SetPixel(px, py)
+					dx, dy := px-x0-cell/2, py-y0-cell/2
+					if d := dx*dx + dy*dy; d < best {
+						best, at = d, image.Pt(min(max(px, arm), 255-arm), min(max(py, arm), 255-arm))
+					}
+				}
+			}
+			if best < math.MaxInt && !slices.ContainsFunc(marks, func(m image.Point) bool {
+				return max(m.X-at.X, at.X-m.X) < apart && max(m.Y-at.Y, at.Y-m.Y) < apart
+			}) {
+				marks = append(marks, at)
+			}
+		}
 	}
-	for py := range 256 {
-		for px := range 256 {
-			if !is(px, py) {
-				continue
-			}
-			edge := !is(px-1, py) || !is(px+1, py) || !is(px, py-1) || !is(px, py+1)
-			dx, dy := px%16-8, py%16-8
-			if py/16%2 == 1 {
-				dx = (px+8)%16 - 8
-			}
-			switch {
-			case (dx == 0 && dy >= -3 && dy <= 3) || (dy == 0 && dx >= -3 && dx <= 3):
-				dc.SetColor(s52CHBLK)
-			case edge:
-				dc.SetColor(s52CHBRN)
-			default:
-				continue
-			}
-			dc.SetPixel(px, py)
+	dc.SetColor(s52CHBLK)
+	for _, m := range marks {
+		for i := -arm; i <= arm; i++ {
+			dc.SetPixel(m.X+i, m.Y)
+			dc.SetPixel(m.X, m.Y+i)
 		}
 	}
 }

@@ -332,7 +332,8 @@ func TestEstimatedDepthRocks(t *testing.T) {
 	test.That(t, r.SetEstimatedDepthDir(dir), test.ShouldBeNil)
 
 	img := renderFills(t, r, z, x, y, RenderOptions{SafeDepthM: 2, areasOnly: true})
-	test.That(t, isColor(img, 10, 30, s52CHBRN), test.ShouldBeTrue) // the outline
+	test.That(t, isColor(img, 50, 50, s52DEPMS), test.ShouldBeFalse) // tinted
+	test.That(t, isColor(img, 100, 50, s52DEPMS), test.ShouldBeTrue)
 	test.That(t, isColor(img, 40, 40, s52CHBLK), test.ShouldBeTrue) // a "+"
 	test.That(t, isColor(img, 100, 40, s52CHBLK), test.ShouldBeFalse)
 

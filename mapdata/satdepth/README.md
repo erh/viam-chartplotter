@@ -17,7 +17,7 @@ On the chart it:
   from any sounding;
 - keeps the overview's small islands and drying patches where it sees none;
 - is marked with a dot pattern, and with `~` in front of depths in feet;
-- outlines patches in up to 6 m that look like rock or reef in brown, with the
+- tints patches in up to 6 m that look like rock or reef brown, with the
   chart's `+` for a rock, and writes no estimated depth on them;
 - is never used for auto-routing.
 
