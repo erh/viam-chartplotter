@@ -242,6 +242,9 @@ func (d *depthSync) runOnce(ctx context.Context) error {
 	if len(failed) == len(d.cfg.Boats) {
 		return errors.New("couldn't get soundings from any boat, so left the depths as they are; see boatErrors")
 	}
+	if name := boatToWaitFor(d.builder, failed); name != "" {
+		return fmt.Errorf("left the depths as they are, since there are no soundings from %s yet; see boatErrors", name)
+	}
 	d.setDoing("building")
 	made, err := d.builder.Build(ctx, time.Now())
 	if err != nil {
@@ -253,6 +256,20 @@ func (d *depthSync) runOnce(ctx context.Context) error {
 		d.logger.Infof("depthsync: no new soundings")
 	}
 	return nil
+}
+
+// boatToWaitFor returns a boat that failed before any of its soundings were
+// fetched, if there are depths already. New ones without it could be worse.
+func boatToWaitFor(b *satdepth.Builder, failed map[string]string) string {
+	if b.Report() == nil {
+		return ""
+	}
+	for i := range b.Boats {
+		if _, ok := failed[b.Boats[i].Name]; ok && !b.HasSoundings(b.Boats[i].Name) {
+			return b.Boats[i].Name
+		}
+	}
+	return ""
 }
 
 func (d *depthSync) fetchBoat(ctx context.Context, i int, boxes []satdepth.Box) (int, error) {

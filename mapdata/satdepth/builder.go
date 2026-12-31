@@ -154,6 +154,17 @@ type jobBoat struct {
 // SoundingsDir is where the boats' files go.
 func (b *Builder) SoundingsDir() string { return filepath.Join(b.Dir, "soundings") }
 
+// HasSoundings reports whether any soundings have been fetched from a boat.
+func (b *Builder) HasSoundings(boat string) bool {
+	for i := range b.Boats {
+		if b.Boats[i].Name == boat {
+			files, _ := filepath.Glob(filepath.Join(b.Boats[i].Dir(b.SoundingsDir()), "*.csv.gz"))
+			return len(files) > 0
+		}
+	}
+	return false
+}
+
 func (b *Builder) current() string { return filepath.Join(b.Dir, "current") }
 
 // oldImages reports whether any image is from before a time.
