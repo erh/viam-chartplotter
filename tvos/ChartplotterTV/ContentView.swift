@@ -201,9 +201,11 @@ struct ChartScreen: View {
 
     @State private var fullScreenCamera: CameraID?
     @State private var isPanning = false
+    @State private var lastPan: Date?
     /// Cameras-big mode: cameras fill the screen, the chart shrinks to
     /// a corner inset. Follows the boat's motion (see wantsCameras);
-    /// Play/Pause toggles it and Menu exits, until the motion changes.
+    /// Play/Pause toggles it and Menu exits, until the motion changes or
+    /// the chart has been left up a while on a stopped boat.
     @State private var camerasBig = false
     /// The last automatic choice, so each change of motion is applied once
     /// and doesn't fight a choice made with the remote.
@@ -220,17 +222,83 @@ struct ChartScreen: View {
         DisplayMode(rawValue: displayModeRaw) ?? .day
     }
 
+    /// Levels closer (or wider, below zero) than the automatic zoom, set
+    /// with the remote in zoom mode. The full-screen chart only.
+    @State private var zoomAdjust: Double = 0
+    @State private var isZooming = false
+
     /// The demo sits closer in, so the harbor fills the screen.
     private var mapZoomOffset: Double { client.isDemo ? 0 : tvZoomOffset }
 
     /// The layout the boat's motion calls for: cameras when stationary, the
     /// chart with camera thumbnails under way. Nil while there is nothing to
-    /// go on, no cameras, or someone is panning the chart.
+    /// go on, or no cameras.
     private var wantsCameras: Bool? {
-        guard !isPanning, let moving = client.motion.isMoving,
-            !(client.info?.cameras ?? []).isEmpty
+        guard let moving = client.motion.isMoving, !(client.info?.cameras ?? []).isEmpty
         else { return nil }
         return !moving
+    }
+
+    /// Follow a change of motion, unless someone is panning the chart; then
+    /// it waits until they stop.
+    private func applyMotionLayout() {
+        guard !isPanning, !isZooming, let wants = wantsCameras, wants != autoCameras
+        else { return }
+        autoCameras = wants
+        camerasBig = wants
+    }
+
+    /// A chart opened or panned by hand on a stopped boat goes back to the
+    /// cameras after this long untouched.
+    private static let chartTimeout: Duration = .seconds(300)
+
+    private struct ChartVisit: Equatable {
+        let onStoppedBoat: Bool
+        let lastPan: Date?
+        let isPanning: Bool
+        let isZooming: Bool
+        let zoomAdjust: Double
+    }
+
+    private var chartVisit: ChartVisit {
+        ChartVisit(
+            onStoppedBoat: wantsCameras == true && !camerasBig,
+            lastPan: lastPan, isPanning: isPanning,
+            isZooming: isZooming, zoomAdjust: zoomAdjust)
+    }
+
+    /// Closest is one level past the web app's when stopped, which is as far
+    /// as the tiles go; widest is five out from the automatic zoom.
+    private func zoom(by step: Double) {
+        zoomAdjust = min(max(zoomAdjust + step, -5), mapZoomOffset + 1)
+    }
+
+    /// Up and down zoom, a press finishes. Presented over the chart rather
+    /// than drawn on it: the map holds on to focus, and would get the
+    /// presses instead.
+    private var zoomPanel: some View {
+        Button { isZooming = false } label: {
+            VStack(spacing: 4) {
+                Label("Zoom", systemImage: "plus.magnifyingglass")
+                    .font(.body.bold())
+                Text("up: closer, down: wider, press: done")
+                    .font(.caption)
+            }
+            .panelStyle()
+        }
+        .buttonStyle(.card)
+        .onMoveCommand { direction in
+            switch direction {
+            case .up: zoom(by: 1)
+            case .down: zoom(by: -1)
+            default: break
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .padding(24)
+        .onPlayPauseCommand { isZooming = false }
+        .onExitCommand { isZooming = false }
+        .presentationBackground(.clear)
     }
 
     private var chartHasOwnCell: Bool {
@@ -258,9 +326,15 @@ struct ChartScreen: View {
             } else {
                 ChartMapView(
                     state: client.state, route: client.route,
-                    track: client.track, anchor: client.anchor, zoomOffset: mapZoomOffset,
+                    track: client.track, anchor: client.anchor,
+                    zoomOffset: mapZoomOffset - zoomAdjust,
                     allowsZoom: !client.isDemo,
-                    isPanning: $isPanning
+                    isPanning: Binding(
+                        get: { isPanning },
+                        set: {
+                            isPanning = $0
+                            lastPan = Date()
+                        })
                 )
                 .ignoresSafeArea()
             }
@@ -310,7 +384,7 @@ struct ChartScreen: View {
                 }
                 .padding(24)
             }
-            if !camerasBig {
+            if !camerasBig, !isZooming {
             VStack {
                 Spacer()
                 HStack(alignment: .bottom) {
@@ -407,11 +481,18 @@ struct ChartScreen: View {
                 .allowsHitTesting(false)
             }
         }
-        .onChange(of: wantsCameras, initial: true) { _, wants in
-            guard let wants, wants != autoCameras else { return }
-            autoCameras = wants
-            camerasBig = wants
+        .onChange(of: wantsCameras, initial: true) { applyMotionLayout() }
+        .onChange(of: isPanning) { applyMotionLayout() }
+        .onChange(of: isZooming) { applyMotionLayout() }
+        .task(id: chartVisit) {
+            guard chartVisit.onStoppedBoat else { return }
+            try? await Task.sleep(for: Self.chartTimeout)
+            guard !Task.isCancelled else { return }
+            isPanning = false
+            isZooming = false
+            camerasBig = true
         }
+        .fullScreenCover(isPresented: $isZooming) { zoomPanel }
         .fullScreenCover(item: $fullScreenCamera) { cam in
             FullScreenCameraView(camera: cam)
         }
@@ -439,10 +520,23 @@ struct ChartScreen: View {
             }
         }
         .confirmationDialog("Options", isPresented: $showOptions) {
+            Button("Zoom") {
+                Task {
+                    // Nothing can be presented until this dialog has closed.
+                    try? await Task.sleep(for: .milliseconds(600))
+                    isZooming = true
+                }
+            }
+            if zoomAdjust != 0 {
+                Button("Automatic zoom") { zoomAdjust = 0 }
+            }
             Button("Switch boat") { client.switchServer() }
             Button("Display: \(displayMode.next.rawValue)") {
                 displayModeRaw = displayMode.next.rawValue
             }
+            // tvOS has no call for this, and Apple's guidelines discourage it;
+            // if App Review objects, this button is the thing to remove.
+            Button("Quit app") { exit(0) }
             Button("Cancel", role: .cancel) {}
         }
         .onAppear {

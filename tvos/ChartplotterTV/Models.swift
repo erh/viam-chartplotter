@@ -174,28 +174,48 @@ struct SpeedAverager {
     }
 }
 
-/// Whether the boat is under way, from SOG readings. Starting takes 10 s at
-/// 1 kn or more and stopping a full minute under 0.5 kn, so GPS jitter,
-/// swinging at anchor or a pause while docking doesn't flip the screen.
+/// Whether the boat is under way, from the median SOG. GPS speed at anchor
+/// jumps past 1 kn for a second at a time, so single readings decide nothing:
+/// under way is a 10 s median of 1 kn or more, stopped a 30 s median under
+/// 0.5 kn, and anything between keeps the last answer.
 struct MotionDetector {
-    /// Nil until the first reading.
+    /// Nil until it can tell: at once for a slow first reading, otherwise
+    /// after 10 s.
     private(set) var isMoving: Bool?
-    private var changingSince: Date?
+    private var readings: [(at: Date, sogKn: Double)] = []
 
     mutating func add(_ sogKn: Double, at now: Date = Date()) {
-        guard let moving = isMoving else {
-            isMoving = sogKn >= 1
-            return
+        // Readings from before a dropout say nothing about now.
+        if let last = readings.last, now.timeIntervalSince(last.at) > 10 {
+            readings = []
         }
-        guard moving ? sogKn < 0.5 : sogKn >= 1 else {
-            changingSince = nil
-            return
+        readings.append((now, sogKn))
+        readings.removeAll { now.timeIntervalSince($0.at) > 30 }
+        let before = isMoving
+        switch isMoving {
+        case nil:
+            if readings.count == 1, sogKn < 0.5 {
+                isMoving = false
+            } else if let typical = median(over: 10, to: now) {
+                isMoving = typical >= 1
+            }
+        case false?:
+            if let typical = median(over: 10, to: now), typical >= 1 { isMoving = true }
+        case true?:
+            if let typical = median(over: 30, to: now), typical < 0.5 { isMoving = false }
         }
-        let since = changingSince ?? now
-        changingSince = since
-        if now.timeIntervalSince(since) >= (moving ? 60 : 10) {
-            isMoving = !moving
-            changingSince = nil
+        // Judge the next change on what follows this one; readings from
+        // before it would argue for changing straight back.
+        if before != nil, isMoving != before { readings = [] }
+    }
+
+    /// Nil until the readings reach back that far, give or take a poll.
+    private func median(over seconds: TimeInterval, to now: Date) -> Double? {
+        guard let first = readings.first, now.timeIntervalSince(first.at) >= seconds - 2 else {
+            return nil
         }
+        let recent = readings.filter { now.timeIntervalSince($0.at) <= seconds }
+            .map(\.sogKn).sorted()
+        return recent[recent.count / 2]
     }
 }

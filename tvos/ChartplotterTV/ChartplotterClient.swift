@@ -228,7 +228,9 @@ final class ChartplotterClient: ObservableObject {
             return
         }
         if info == nil || tick % 60 == 0 {
-            info = try? await get("api/info")
+            // Keep the last answer through a missed poll, or the cameras
+            // would blink out for a second.
+            if let fresh = try? await get("api/info") as ServerInfo { info = fresh }
         }
         do {
             state = try await get("api/state") as BoatState
