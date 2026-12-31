@@ -3,6 +3,12 @@ import 'dart:io';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+/// The keychain failed to answer, so whether a value is stored is unknown.
+class StorageUnreadable implements Exception {
+  @override
+  String toString() => "couldn't read this device's secure storage";
+}
+
 /// Key-value store for auth material (session tokens, cached machine API
 /// keys, last-connected machine).
 ///
@@ -42,6 +48,37 @@ class TokenStore {
       // Keychain unavailable — fall through to the file.
     }
     return (await _load())[key];
+  }
+
+  /// Like [read], but null means the value really isn't there. Throws
+  /// [StorageUnreadable] when the keychain fails and the file has no value
+  /// either, for callers that would do something costly on a false "absent".
+  ///
+  /// macOS is exempt: its dev builds never have a keychain (see above), so
+  /// there the file is the authority.
+  Future<String?> readStrict({required String key}) async {
+    for (var attempt = 0;; attempt++) {
+      try {
+        final v = await _secure.read(key: key);
+        return v ?? (await _load())[key];
+      } catch (_) {
+        final v = (await _load())[key];
+        if (v != null || Platform.isMacOS) return v;
+        if (attempt > 0) throw StorageUnreadable();
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
+  }
+
+  /// Names of all stored entries starting with [prefix].
+  Future<Set<String>> keysWithPrefix(String prefix) async {
+    final keys = (await _load()).keys.toSet();
+    try {
+      keys.addAll((await _secure.readAll()).keys);
+    } catch (_) {
+      // Keychain unavailable — only the file's entries are known.
+    }
+    return keys.where((k) => k.startsWith(prefix)).toSet();
   }
 
   /// Returns true when the value reached durable storage. A false here is why

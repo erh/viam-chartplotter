@@ -1,9 +1,9 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:viam_sdk/viam_sdk.dart';
 
+import 'auth/machine_keys.dart';
 import 'auth/token_store.dart';
 
 /// Storage key for the last-connected machine (`{robotId, orgId, name, fqdn}`),
@@ -14,9 +14,9 @@ import 'auth/token_store.dart';
 const kLastMachineKey = 'last_machine';
 
 /// Dials a machine's main part via app.viam.com signaling with a per-machine
-/// robot-owner API key — minted through the app API on first use, cached in
-/// [TokenStore], re-minted once if the stored key stops working, one retry
-/// on a dial timeout. Machine API keys are preferred: dials with our OAuth
+/// robot-owner API key — minted through the app API on first use, saved by
+/// [MachineKeys], replaced (and the old one deleted) if it stops working, one
+/// retry on a dial timeout. Machine API keys are preferred: dials with our OAuth
 /// app's access token have been seen to hang, and robot secrets are
 /// deprecated (empty/disabled on newer machines).
 ///
@@ -47,7 +47,12 @@ class MachineConnector {
   final Future<RobotClient> Function(String fqdn, RobotClientOptions options)
       dialer;
 
-  final TokenStore _storage = TokenStore();
+  final MachineKeys _keys = MachineKeys();
+
+  /// Deletion of keys this install no longer uses. Runs beside the dial so a
+  /// slow or failing delete never holds up connecting.
+  @visibleForTesting
+  Future<void> cleanup = Future.value();
 
   /// The main-part address this connector resolved (or was handed). Callers
   /// persist it alongside the machine so the next dial can skip the lookup.
@@ -64,7 +69,17 @@ class MachineConnector {
   }) async {
     var address = cachedFqdn ?? await _lookupFqdn(robotId);
     fqdn = address;
-    final stored = await _loadStoredKey(robotId);
+    final MachineKey? stored;
+    try {
+      stored = await _keys.load(robotId);
+    } on StorageUnreadable {
+      // There may well be a good key we can't see right now. Minting here
+      // would overwrite it and leave it orphaned on app.viam.com.
+      final token = accessToken;
+      if (token == null) rethrow;
+      return await _dialWithToken(address, token);
+    }
+    cleanup = _keys.deleteRetired(viam);
     if (stored != null) {
       try {
         return await _dialWithKey(address, stored);
@@ -82,15 +97,14 @@ class MachineConnector {
           return await _dialWithKey(address, stored);
         }
         // Key revoked/rotated server-side — discard and mint a fresh one.
-        try {
-          await _storage.delete(key: _storageKey(robotId));
-        } catch (_) {}
+        await _keys.retire(robotId);
+        cleanup = _keys.deleteRetired(viam);
       }
     }
     final token = accessToken;
-    final ({String id, String key}) minted;
+    final MachineKey minted;
     try {
-      minted = await _mintKey(robotId, orgId);
+      minted = await _keys.mint(viam, robotId, orgId);
     } catch (e) {
       if (token == null || !_isPermissionDenied(e)) rethrow;
       try {
@@ -133,47 +147,7 @@ class MachineConnector {
     return s.contains('permission_denied') || s.contains('permission denied');
   }
 
-  static String _storageKey(String robotId) => 'machine_api_key_$robotId';
-
-  Future<({String id, String key})?> _loadStoredKey(String robotId) async {
-    try {
-      final raw = await _storage.read(key: _storageKey(robotId));
-      if (raw == null) return null;
-      final m = jsonDecode(raw) as Map<String, dynamic>;
-      final id = m['id'];
-      final key = m['key'];
-      if (id is String && key is String) return (id: id, key: key);
-    } catch (_) {
-      // Unreadable storage or corrupt entry — treat as no stored key.
-    }
-    return null;
-  }
-
-  Future<({String id, String key})> _mintKey(String robotId, String orgId) async {
-    final resp = await viam.appClient.createKey(
-      [
-        ViamAuthorization(
-          authorizationId: AuthorizationId.robotOwner,
-          resourceType: ResourceType.robot,
-          resourceId: robotId,
-          organizationId: orgId,
-          identityType: IdentityType.apiKey,
-        ),
-      ],
-      'chartplotter-mobile',
-    );
-    try {
-      await _storage.write(
-        key: _storageKey(robotId),
-        value: jsonEncode({'id': resp.id, 'key': resp.key}),
-      );
-    } catch (_) {
-      // Storage unavailable — the key still works for this run.
-    }
-    return (id: resp.id, key: resp.key);
-  }
-
-  Future<RobotClient> _dialWithKey(String fqdn, ({String id, String key}) k) =>
+  Future<RobotClient> _dialWithKey(String fqdn, MachineKey k) =>
       _dial(fqdn, RobotClientOptions.withApiKey(k.id, k.key));
 
   Future<RobotClient> _dialWithToken(String fqdn, String token) => _dial(
