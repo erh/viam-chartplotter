@@ -103,10 +103,8 @@ func (t *shoreTile) drawLines(dc *gg.Context, z int, metresPerPixel float64, cov
 	}
 	inTile := func(p [2]float64) bool { return p[0] >= 0 && p[1] >= 0 && p[0] < 256 && p[1] < 256 }
 	hidden := func(p [2]float64) bool { return inTile(p) && covered(p[0], p[1]) }
-	outside := func(a, b [2]float64) bool {
-		const edge = 8
-		return max(a[0], b[0]) < -edge || max(a[1], b[1]) < -edge || min(a[0], b[0]) > 256+edge || min(a[1], b[1]) > 256+edge
-	}
+	// Test short pieces of each line, as one can run in and out of a chart.
+	const edge, piece = 8, 16
 	dc.SetLineWidth(1)
 	dc.SetColor(s52CSTLN)
 	for _, ring := range t.Land {
@@ -114,15 +112,27 @@ func (t *shoreTile) drawLines(dc *gg.Context, z int, metresPerPixel float64, cov
 		pen := false
 		for i := range ring {
 			a, b := ring[i], ring[(i+1)%len(ring)]
-			if outside(a, b) || hidden(a) || hidden(b) {
+			if max(a[0], b[0]) < -edge || max(a[1], b[1]) < -edge || min(a[0], b[0]) > 256+edge || min(a[1], b[1]) > 256+edge {
 				pen = false
 				continue
 			}
-			if !pen {
-				dc.MoveTo(a[0], a[1])
-				pen = true
+			n := int(math.Hypot(b[0]-a[0], b[1]-a[1])/piece) + 1
+			step := func(k float64) [2]float64 {
+				return [2]float64{a[0] + (b[0]-a[0])*k/float64(n), a[1] + (b[1]-a[1])*k/float64(n)}
 			}
-			dc.LineTo(b[0], b[1])
+			for k := range n {
+				if hidden(step(float64(k) + 0.5)) {
+					pen = false
+					continue
+				}
+				if !pen {
+					p := step(float64(k))
+					dc.MoveTo(p[0], p[1])
+					pen = true
+				}
+				p := step(float64(k + 1))
+				dc.LineTo(p[0], p[1])
+			}
 		}
 		dc.Stroke()
 	}
