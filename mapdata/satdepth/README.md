@@ -76,5 +76,6 @@ Point `estimated_depth_dir` on a chartplotter that has `mongo_uri`, or
 `-estimated-depth-dir` on `cmd/tileserver`, at the result. The images are
 Copernicus Sentinel data, free to use with that credit. The shoreline is ©
 OpenStreetMap contributors, under the ODbL. It comes from the public Overpass
-server, at most once every 25 days, and is kept in `images/shore.json`. If it can't
-be fetched the last copy is used, or none, and then land is what the images show.
+server, at most once every 25 days for each region, and is kept in `images/`. If
+it can't be fetched the last copy is used, or none, and then land is what the
+images show.

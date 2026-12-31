@@ -882,10 +882,10 @@ def build(job):
         reports.append(report)
     lat, lon, depth = np.vstack(kept).T
 
-    paths = [f for fs in images_of for f in fs]
-    w, s, e, n = extent(paths)
-    shore = fetch_shore(Path(job["images"]) / "shore.json", (w, s, e, n))
-    if shore:
+    # A box around regions far apart would take in whole countries between them.
+    shores = [fetch_shore(Path(job["images"]) / f"shore{i or ''}.json", extent(paths)) for i, paths in enumerate(images_of)]
+    shore = {k: [v for s in shores if s for v in s[k]] for k in ("land", "docks", "rocks")}
+    if any(shores):
         shore_tiles(shore, out / "shore")
         with ProcessPoolExecutor(6) as ex:
             fitted = ex.map(fit_shore, *zip(*[g[:3] for g in grids]), [shore] * len(grids))
