@@ -80,10 +80,6 @@ func safeDepthBucket(safeDepthFt float64) int {
 // render after the cells behind a tile are updated.
 const tileMaxAge = 86400
 
-// estTileMaxAge is the same for charts with estimated depths, which change
-// whenever the estimate is rebuilt. Unchanged tiles then cost only a 304.
-const estTileMaxAge = 600
-
 // tileETag builds a strong validator for a tile from its cache identity: the
 // render-rules cache key (which embeds ENCRenderRulesVersion / OSMRenderRulesVersion
 // + style + option flags) plus the depth bucket and z/x/y. It therefore changes
@@ -96,9 +92,9 @@ func tileETag(cacheKey string, bucket, z, x, y int) string {
 
 // setTileCacheHeaders writes the standard cacheable-tile headers (Content-Type,
 // Cache-Control, ETag) shared by the chart- and OSM-tile responses.
-func setTileCacheHeaders(w http.ResponseWriter, etag string, maxAge int) {
+func setTileCacheHeaders(w http.ResponseWriter, etag string) {
 	w.Header().Set("Content-Type", "image/png")
-	w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", maxAge))
+	w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", tileMaxAge))
 	if etag != "" {
 		w.Header().Set("ETag", etag)
 	}
@@ -106,11 +102,11 @@ func setTileCacheHeaders(w http.ResponseWriter, etag string, maxAge int) {
 
 // notModified reports whether the request's If-None-Match matches etag, and if
 // so writes a 304 with the cache headers (no body). Callers return early on true.
-func notModified(w http.ResponseWriter, r *http.Request, etag string, maxAge int) bool {
+func notModified(w http.ResponseWriter, r *http.Request, etag string) bool {
 	if etag == "" || r.Header.Get("If-None-Match") != etag {
 		return false
 	}
-	setTileCacheHeaders(w, etag, maxAge)
+	setTileCacheHeaders(w, etag)
 	w.WriteHeader(http.StatusNotModified)
 	return true
 }
@@ -198,12 +194,12 @@ func (h *ENCHandlers) handleOSMTile(w http.ResponseWriter, r *http.Request) {
 	// prior implementation get auto-superseded.
 	cacheKey := "osm-raster-v" + strconv.Itoa(OSMRenderRulesVersion)
 	etag := tileETag(cacheKey, 0, z, x, y)
-	if notModified(w, r, etag, tileMaxAge) {
+	if notModified(w, r, etag) {
 		return
 	}
 	if h.tileCache != nil {
 		if cached, ok := h.tileCache.Get(cacheKey, 0, z, x, y); ok {
-			setTileCacheHeaders(w, etag, tileMaxAge)
+			setTileCacheHeaders(w, etag)
 			_, _ = w.Write(cached)
 			return
 		}
@@ -224,7 +220,7 @@ func (h *ENCHandlers) handleOSMTile(w http.ResponseWriter, r *http.Request) {
 		if h.tileCache != nil && len(pngBytes) >= minCacheableTileBytes {
 			_ = h.tileCache.Put(cacheKey, 0, z, x, y, pngBytes)
 		}
-		setTileCacheHeaders(w, etag, tileMaxAge)
+		setTileCacheHeaders(w, etag)
 	} else {
 		w.Header().Set("Content-Type", "image/png")
 		// Fallback transparent PNG (region still loading, or no
@@ -491,14 +487,13 @@ func (h *ENCHandlers) handleTile(w http.ResponseWriter, r *http.Request) {
 	cacheKey := h.renderer.tileCacheKey(style, skipNavaids, transparentLand, skipClasses)
 
 	etag := tileETag(cacheKey, bucket, z, x, y)
-	maxAge := h.renderer.tileMaxAge()
-	if notModified(w, r, etag, maxAge) {
+	if notModified(w, r, etag) {
 		return
 	}
 
 	if h.tileCache != nil {
 		if cached, ok := h.tileCache.Get(cacheKey, bucket, z, x, y); ok {
-			setTileCacheHeaders(w, etag, maxAge)
+			setTileCacheHeaders(w, etag)
 			_, _ = w.Write(cached)
 			return
 		}
@@ -550,7 +545,7 @@ func (h *ENCHandlers) handleTile(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(pngBytes)
 		return
 	}
-	setTileCacheHeaders(w, etag, maxAge)
+	setTileCacheHeaders(w, etag)
 	_, _ = w.Write(pngBytes)
 }
 
@@ -562,13 +557,6 @@ func (r *ENCRenderer) tileCacheKey(style RenderStyle, skipNavaids, transparentLa
 		k += "-est" + strconv.Itoa(estDepthRulesVersion) + "-" + d.version
 	}
 	return k
-}
-
-func (r *ENCRenderer) tileMaxAge() int {
-	if r.estDepth.current() != nil {
-		return estTileMaxAge
-	}
-	return tileMaxAge
 }
 
 // tileCacheKey builds the cache-shard key for a merged tile from its render
