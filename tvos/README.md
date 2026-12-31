@@ -47,6 +47,6 @@ that until the next change.
 - `ChartplotterClient.swift` — polls /api/state (1s), /api/anchor (2s),
   /api/route (5s)
 - `ServerDiscovery.swift` — Bonjour browse + service → URL resolution
-- `ChartView.swift` — MKMapView + checkmate tile overlay, boat marker,
+- `ChartView.swift` — MKMapView + checkmate tiles over OpenStreetMap, boat marker,
   route line, speed-adjusted auto-zoom (web app's formula)
 - `ContentView.swift` — connect flow + chart screen with data panels
