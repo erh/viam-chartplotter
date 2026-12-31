@@ -27,12 +27,20 @@ A remembered boat that's offline shows a hint and waits — it never
 silently falls through to a different boat. Manual `host:port` entry
 is the fallback: the app connects only once a chartplotter answers there,
 and also tries the same host on ports 8888 and 8880, so a missing or wrong
-port still finds it. Manual choices are re-probed on launch rather than
+port still finds it. The last three typed addresses that connected are offered as buttons.
+Manual choices are re-probed on launch rather than
 blindly trusted. Menu (Esc in the simulator) opens the options
 dialog — Switch boat, display mode — which is also the only
 focus-reachable path to those actions, since the chart map consumes
 every directional press for panning. Going back to the chooser is
 deliberate: it then waits for a pick instead of auto-connecting.
+
+## Cameras or chart
+
+Stationary, the cameras fill the screen with the chart beside them; under
+way, the chart fills it with camera thumbnails. It switches after 10 s at
+1 kn or more, and back after a minute under 0.5 kn. Play/Pause overrides
+that until the next change.
 
 ## Layout
 

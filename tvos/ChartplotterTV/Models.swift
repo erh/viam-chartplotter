@@ -173,3 +173,29 @@ struct SpeedAverager {
         first = nil
     }
 }
+
+/// Whether the boat is under way, from SOG readings. Starting takes 10 s at
+/// 1 kn or more and stopping a full minute under 0.5 kn, so GPS jitter,
+/// swinging at anchor or a pause while docking doesn't flip the screen.
+struct MotionDetector {
+    /// Nil until the first reading.
+    private(set) var isMoving: Bool?
+    private var changingSince: Date?
+
+    mutating func add(_ sogKn: Double, at now: Date = Date()) {
+        guard let moving = isMoving else {
+            isMoving = sogKn >= 1
+            return
+        }
+        guard moving ? sogKn < 0.5 : sogKn >= 1 else {
+            changingSince = nil
+            return
+        }
+        let since = changingSince ?? now
+        changingSince = since
+        if now.timeIntervalSince(since) >= (moving ? 60 : 10) {
+            isMoving = !moving
+            changingSince = nil
+        }
+    }
+}

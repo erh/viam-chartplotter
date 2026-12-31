@@ -42,6 +42,7 @@ final class ChartplotterClient: ObservableObject {
     /// `state` / `route`.
     @Published private(set) var sogHistory = SpeedAverager()
     @Published private(set) var closingHistory = SpeedAverager()
+    @Published private(set) var motion = MotionDetector()
     /// Consecutive /api/state polls that failed at the transport level —
     /// the server didn't answer at all. The UI treats >= 3 (~3s) as
     /// "connection lost": banner up, panels greyed, chart kept as-is.
@@ -59,6 +60,7 @@ final class ChartplotterClient: ObservableObject {
 
     private static let savedURLKey = "chartplotterBaseURL"
     private static let savedNameKey = "chartplotterServerName"
+    private static let recentKey = "chartplotterRecentAddresses"
 
     /// The remembered server, for the discovery screen to reconnect to —
     /// but only once it's confirmed online (found via Bonjour by name, or
@@ -70,6 +72,20 @@ final class ChartplotterClient: ObservableObject {
     /// host:port connect (no name to watch for).
     var savedServerName: String? {
         UserDefaults.standard.string(forKey: Self.savedNameKey)
+    }
+
+    /// The last few typed addresses that connected, newest first. Kept when
+    /// switching boats, for the chooser to offer again.
+    var recentAddresses: [String] {
+        UserDefaults.standard.stringArray(forKey: Self.recentKey) ?? []
+    }
+
+    private func rememberAddress(_ url: URL) {
+        var s = url.absoluteString
+        if s.hasPrefix("http://") { s.removeFirst("http://".count) }
+        if s.hasSuffix("/") { s.removeLast() }
+        let recent = [s] + recentAddresses.filter { $0 != s }
+        UserDefaults.standard.set(Array(recent.prefix(3)), forKey: Self.recentKey)
     }
 
     private let decoder: JSONDecoder = {
@@ -114,6 +130,7 @@ final class ChartplotterClient: ObservableObject {
             UserDefaults.standard.set(rememberName, forKey: Self.savedNameKey)
         } else {
             UserDefaults.standard.removeObject(forKey: Self.savedNameKey)
+            rememberAddress(normalized)
         }
         startPolling()
     }
@@ -180,6 +197,7 @@ final class ChartplotterClient: ObservableObject {
         anchor = nil
         track = []
         sogHistory.clear()
+        motion = MotionDetector()
         closingHistory.clear()
         lastError = nil
         consecutiveFailures = 0
@@ -214,7 +232,10 @@ final class ChartplotterClient: ObservableObject {
         }
         do {
             state = try await get("api/state") as BoatState
-            if let sog = state?.sogKn { sogHistory.add(sog) }
+            if let sog = state?.sogKn {
+                sogHistory.add(sog)
+                motion.add(sog)
+            }
             lastError = nil
             consecutiveFailures = 0
         } catch let error as APIError {
@@ -249,7 +270,10 @@ final class ChartplotterClient: ObservableObject {
         let now = Date()
         info = DemoBoat.info
         state = demo.state(at: now)
-        if let sog = state?.sogKn { sogHistory.add(sog) }
+        if let sog = state?.sogKn {
+            sogHistory.add(sog)
+            motion.add(sog)
+        }
         if tick % 5 == 0 { route = demo.route(at: now) }
         if tick % 30 == 0 { track = demo.track(at: now) }
     }

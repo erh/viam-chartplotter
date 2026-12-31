@@ -59,10 +59,21 @@ struct DiscoveryView: View {
             HStack(spacing: 16) {
                 TextField("boat address (e.g. cm90-main1 or 10.1.2.3:8888)", text: $manualHost)
                     .frame(maxWidth: 700)
-                Button("Connect") { connectManual() }
+                Button("Connect") { connectManual(manualHost) }
                     .disabled(manualHost.isEmpty || connecting)
             }
             .padding(.top, 24)
+            if !client.recentAddresses.isEmpty {
+                HStack(spacing: 16) {
+                    Text("Recent")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    ForEach(client.recentAddresses, id: \.self) { address in
+                        Button(address) { connectManual(address) }
+                            .disabled(connecting)
+                    }
+                }
+            }
             if let manualError {
                 Text(manualError)
                     .font(.callout)
@@ -145,11 +156,11 @@ struct DiscoveryView: View {
 
     /// Only connects once a chartplotter answers, so a wrong port or a typo
     /// says so here instead of on an empty chart screen.
-    private func connectManual() {
-        var s = manualHost.trimmingCharacters(in: .whitespaces)
+    private func connectManual(_ address: String) {
+        var s = address.trimmingCharacters(in: .whitespaces)
         if !s.contains("://") { s = "http://" + s }
         guard let url = URL(string: s), url.host() != nil else {
-            manualError = "“\(manualHost)” isn't a valid address."
+            manualError = "“\(address)” isn't a valid address."
             return
         }
         manualError = nil
@@ -159,7 +170,7 @@ struct DiscoveryView: View {
             if let found = await ChartplotterClient.findServer(at: url) {
                 client.connect(to: found)
             } else {
-                manualError = "No chartplotter answered at \(manualHost)."
+                manualError = "No chartplotter answered at \(address)."
             }
             connecting = false
         }
@@ -192,8 +203,12 @@ struct ChartScreen: View {
     @State private var fullScreenCamera: CameraID?
     @State private var isPanning = false
     /// Cameras-big mode: cameras fill the screen, the chart shrinks to
-    /// a corner inset. Toggled with Play/Pause; Menu also exits.
+    /// a corner inset. Follows the boat's motion (see wantsCameras);
+    /// Play/Pause toggles it and Menu exits, until the motion changes.
     @State private var camerasBig = false
+    /// The last automatic choice, so each change of motion is applied once
+    /// and doesn't fight a choice made with the remote.
+    @State private var autoCameras: Bool?
     /// Options dialog, opened with Menu when nothing else is active.
     /// The chart map swallows every directional press for panning, so
     /// the floating buttons are unreachable by focus once the map has
@@ -209,14 +224,41 @@ struct ChartScreen: View {
     /// The demo sits closer in, so the harbor fills the screen.
     private var mapZoomOffset: Double { client.isDemo ? 0 : tvZoomOffset }
 
+    /// The layout the boat's motion calls for: cameras when stationary, the
+    /// chart with camera thumbnails under way. Nil while there is nothing to
+    /// go on, no cameras, or someone is panning the chart.
+    private var wantsCameras: Bool? {
+        guard !isPanning, let moving = client.motion.isMoving,
+            !(client.info?.cameras ?? []).isEmpty
+        else { return nil }
+        return !moving
+    }
+
+    private var chartHasOwnCell: Bool {
+        CameraGridView<EmptyView>.hasSpareCell(cameras: client.info?.cameras.count ?? 0)
+    }
+
+    /// The chart beside the cameras: one level closer than full screen,
+    /// since it has far less room around the boat.
+    private var sideChart: some View {
+        ChartMapView(
+            state: client.state, route: client.route,
+            track: client.track, anchor: client.anchor,
+            zoomOffset: max(0, mapZoomOffset - 1),
+            allowsZoom: false, isInteractive: false, isPanning: .constant(false)
+        )
+    }
+
     var body: some View {
         ZStack(alignment: .topLeading) {
             if camerasBig {
-                CameraGridView(fullScreen: $fullScreenCamera)
-                    .ignoresSafeArea()
+                CameraGridView(
+                    fullScreen: $fullScreenCamera, showChart: { camerasBig = false }
+                ) { sideChart }
+                .ignoresSafeArea()
             } else {
                 ChartMapView(
-                    baseURL: baseURL, state: client.state, route: client.route,
+                    state: client.state, route: client.route,
                     track: client.track, anchor: client.anchor, zoomOffset: mapZoomOffset,
                     allowsZoom: !client.isDemo,
                     isPanning: $isPanning
@@ -262,18 +304,14 @@ struct ChartScreen: View {
                 .padding(24)
                 .opacity(client.isOffline ? 0.5 : 1)
             }
-            // Cameras-big: live mini-chart inset, bottom-right.
-            if camerasBig {
+            // Cameras-big with no spare cell: chart inset, bottom-right.
+            if camerasBig, !chartHasOwnCell {
                 VStack {
                     Spacer()
                     HStack {
                         Spacer()
-                        ChartMapView(
-                            baseURL: baseURL, state: client.state, route: client.route,
-                            track: client.track, anchor: client.anchor, zoomOffset: mapZoomOffset,
-                            allowsZoom: false, isPanning: .constant(false)
-                        )
-                        .frame(width: 560, height: 315)
+                        sideChart
+                        .frame(width: 720, height: 405)
                         .clipShape(RoundedRectangle(cornerRadius: 14))
                         .overlay(
                             RoundedRectangle(cornerRadius: 14)
@@ -365,6 +403,11 @@ struct ChartScreen: View {
                 .frame(maxWidth: .infinity)
                 .allowsHitTesting(false)
             }
+        }
+        .onChange(of: wantsCameras, initial: true) { _, wants in
+            guard let wants, wants != autoCameras else { return }
+            autoCameras = wants
+            camerasBig = wants
         }
         .fullScreenCover(item: $fullScreenCamera) { cam in
             FullScreenCameraView(camera: cam)
