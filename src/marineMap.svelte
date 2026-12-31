@@ -3760,7 +3760,10 @@
   let chartTileVersion = "";
   async function loadChartTileVersion(): Promise<void> {
     try {
-      const resp = await fetch(api("/noaa-enc/version"), { signal: AbortSignal.timeout(3000) });
+      // The hosted server's CDN keeps a URL for hours whatever its headers say.
+      const resp = await fetch(api(`/noaa-enc/version?t=${Date.now()}`), {
+        signal: AbortSignal.timeout(3000),
+      });
       const got = resp.ok ? (await resp.json())?.version : "";
       if (typeof got === "string") chartTileVersion = got;
     } catch {
