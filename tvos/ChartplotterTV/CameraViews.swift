@@ -72,30 +72,42 @@ struct CameraRow: View {
     }
 }
 
-/// Cameras-big mode: the cameras fill the screen (side by side up to
-/// two, a two-column grid beyond), each still selectable for single
-/// full screen. The chart shrinks to a corner inset (see ChartScreen).
-struct CameraGridView: View {
+/// Cameras-big mode: the cameras fill the screen in two columns, each still
+/// selectable for single full screen. With an odd number of cameras the chart
+/// takes the spare cell; otherwise it is a corner inset (see ChartScreen).
+struct CameraGridView<Chart: View>: View {
     @EnvironmentObject var client: ChartplotterClient
     @Binding var fullScreen: CameraID?
+    /// Leaves cameras-big mode, for a press on the chart cell.
+    let showChart: () -> Void
+    @ViewBuilder let chart: () -> Chart
+
+    private let gap: CGFloat = 6
+
+    static func hasSpareCell(cameras: Int) -> Bool { cameras % 2 == 1 }
 
     var body: some View {
         let names = client.info?.cameras ?? []
-        Group {
-            if names.count <= 2 {
-                HStack(spacing: 6) {
-                    ForEach(names, id: \.self) { cell($0) }
-                }
-            } else {
-                LazyVGrid(
-                    columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)],
-                    spacing: 6
-                ) {
-                    ForEach(names, id: \.self) { cell($0) }
+        let rows = max(1, (names.count + 1) / 2)
+        GeometryReader { geo in
+            let w = (geo.size.width - gap) / 2
+            let h = (geo.size.height - gap * CGFloat(rows - 1)) / CGFloat(rows)
+            VStack(spacing: gap) {
+                ForEach(0..<rows, id: \.self) { row in
+                    HStack(spacing: gap) {
+                        ForEach(names.dropFirst(row * 2).prefix(2), id: \.self) { name in
+                            cell(name).frame(width: w, height: h)
+                        }
+                        if row == rows - 1, Self.hasSpareCell(cameras: names.count) {
+                            Button(action: showChart) {
+                                chart().frame(width: w, height: h)
+                            }
+                            .buttonStyle(.card)
+                        }
+                    }
                 }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.black)
     }
 
@@ -105,8 +117,9 @@ struct CameraGridView: View {
             Button {
                 fullScreen = CameraID(name: name)
             } label: {
-                PolledCameraImage(url: url, interval: 1)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // An overlay, so the picture's own shape can't resize the cell.
+                Color.black
+                    .overlay { PolledCameraImage(url: url, interval: 1) }
                     .clipped()
                     .overlay(alignment: .bottomLeading) {
                         Text(name)
@@ -115,7 +128,9 @@ struct CameraGridView: View {
                             .padding(.vertical, 4)
                             .background(.black.opacity(0.6), in: Capsule())
                             .foregroundStyle(.white)
-                            .padding(10)
+                            // Clear of the edge that many TVs crop.
+                            .padding(.horizontal, 48)
+                            .padding(.vertical, 28)
                     }
             }
             .buttonStyle(.card)

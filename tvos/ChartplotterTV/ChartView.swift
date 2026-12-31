@@ -86,14 +86,41 @@ func autoZoomLevel(sogKn: Double?, offset: Double = tvZoomOffset) -> Double {
     return min(max(z, 8), 16 - offset)
 }
 
-struct ChartMapView: UIViewRepresentable {
-    let baseURL: URL
+/// The live chart. Measures its space first: the map's own bounds are still
+/// zero when it is first given a region, and guessing full screen left a
+/// smaller map zoomed out several times too far.
+struct ChartMapView: View {
     let state: BoatState?
     let route: RouteInfo?
     let track: [TrackPoint]
     let anchor: AnchorStatus?
     var zoomOffset = tvZoomOffset
     var allowsZoom = true
+    /// Off for a map that is only a picture: it then never takes focus.
+    var isInteractive = true
+    @Binding var isPanning: Bool
+
+    var body: some View {
+        GeometryReader { geo in
+            if geo.size.width > 0, geo.size.height > 0 {
+                ChartMapRepresentable(
+                    size: geo.size, state: state, route: route, track: track,
+                    anchor: anchor, zoomOffset: zoomOffset, allowsZoom: allowsZoom,
+                    isInteractive: isInteractive, isPanning: $isPanning)
+            }
+        }
+    }
+}
+
+private struct ChartMapRepresentable: UIViewRepresentable {
+    let size: CGSize
+    let state: BoatState?
+    let route: RouteInfo?
+    let track: [TrackPoint]
+    let anchor: AnchorStatus?
+    let zoomOffset: Double
+    let allowsZoom: Bool
+    let isInteractive: Bool
     /// Set true (by the map, via pan detection) when the user has taken
     /// the camera; while true auto-follow/zoom leave the map alone. The
     /// chart screen clears it from its "stop panning" button.
@@ -108,6 +135,7 @@ struct ChartMapView: UIViewRepresentable {
         // Off removes MapKit's zoom slider, which sits behind the route
         // panel, along with zooming by hand.
         map.isZoomEnabled = allowsZoom
+        map.isUserInteractionEnabled = isInteractive
         // Never let the camera back out below the chart's z7/z8 band —
         // an overview render server-side is ~10s of wasted work for a
         // scale we don't show.
@@ -155,6 +183,11 @@ struct ChartMapView: UIViewRepresentable {
         // While the user is panning, the camera is theirs — annotations
         // and overlays keep updating, but follow/zoom stand down until
         // the "stop panning" button clears the flag, then snap back.
+        if co.size != size {
+            // Refit to the new space, like a first fix.
+            co.size = size
+            co.lastZoom = -1
+        }
         if isPanning {
             co.wasPanning = true
         } else {
@@ -169,7 +202,7 @@ struct ChartMapView: UIViewRepresentable {
                 // First fix (or just resumed from panning): jump there.
                 co.lastZoom = zoom
                 co.programmaticMove(map)
-                map.setRegion(region(center: center, zoom: zoom, size: map.bounds.size), animated: false)
+                map.setRegion(region(center: center, zoom: zoom, size: size), animated: false)
                 // On some launches (about 1 in 5) MapKit loads the chart's
                 // tiles but doesn't draw them until the camera next moves.
                 // We don't know why, so move it slightly once they are in.
@@ -196,7 +229,7 @@ struct ChartMapView: UIViewRepresentable {
                     co.lastZoom = zoom
                     co.pendingZoomTicks = 0
                     co.programmaticMove(map)
-                    map.setRegion(region(center: center, zoom: zoom, size: map.bounds.size), animated: true)
+                    map.setRegion(region(center: center, zoom: zoom, size: size), animated: true)
                 }
             } else {
                 co.pendingZoomTicks = 0
@@ -274,12 +307,10 @@ struct ChartMapView: UIViewRepresentable {
     /// Convert a web-map tile zoom to a coordinate region for this view
     /// size: resolution (m/px) at zoom z is 156543·cos(lat)/2^z.
     private func region(center: CLLocationCoordinate2D, zoom: Double, size: CGSize) -> MKCoordinateRegion {
-        let heightPx = size.height > 0 ? size.height : 1080
-        let widthPx = size.width > 0 ? size.width : 1920
         let latRad = center.latitude * .pi / 180
         let metersPerPx = 156543.03392 * cos(latRad) / pow(2, zoom)
-        let latDelta = Double(heightPx) * metersPerPx / 111_320
-        let lngDelta = Double(widthPx) * metersPerPx / (111_320 * cos(latRad))
+        let latDelta = Double(size.height) * metersPerPx / 111_320
+        let lngDelta = Double(size.width) * metersPerPx / (111_320 * cos(latRad))
         return MKCoordinateRegion(
             center: center,
             span: MKCoordinateSpan(latitudeDelta: latDelta, longitudeDelta: lngDelta))
@@ -353,6 +384,7 @@ struct ChartMapView: UIViewRepresentable {
         var anchorCircle: AnchorCircle?
         var anchorCircleKey = ""
         var heading: Double = 0
+        var size = CGSize.zero
         var lastZoom: Double = -1
         var chartAdded = false
         var smoothedSog: Double = -1

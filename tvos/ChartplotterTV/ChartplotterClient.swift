@@ -19,6 +19,10 @@ private struct APIErrorBody: Decodable {
     let error: String
 }
 
+private struct ServiceName: Decodable {
+    let service: String
+}
+
 /// Polls the module's display API: /api/state every second, /api/anchor
 /// every 2nd tick, /api/route every 5th, /api/info on connect (and occasionally, so a config
 /// change on the machine shows up without restarting the app).
@@ -38,6 +42,7 @@ final class ChartplotterClient: ObservableObject {
     /// `state` / `route`.
     @Published private(set) var sogHistory = SpeedAverager()
     @Published private(set) var closingHistory = SpeedAverager()
+    @Published private(set) var motion = MotionDetector()
     /// Consecutive /api/state polls that failed at the transport level —
     /// the server didn't answer at all. The UI treats >= 3 (~3s) as
     /// "connection lost": banner up, panels greyed, chart kept as-is.
@@ -55,6 +60,7 @@ final class ChartplotterClient: ObservableObject {
 
     private static let savedURLKey = "chartplotterBaseURL"
     private static let savedNameKey = "chartplotterServerName"
+    private static let recentKey = "chartplotterRecentAddresses"
 
     /// The remembered server, for the discovery screen to reconnect to —
     /// but only once it's confirmed online (found via Bonjour by name, or
@@ -66,6 +72,20 @@ final class ChartplotterClient: ObservableObject {
     /// host:port connect (no name to watch for).
     var savedServerName: String? {
         UserDefaults.standard.string(forKey: Self.savedNameKey)
+    }
+
+    /// The last few typed addresses that connected, newest first. Kept when
+    /// switching boats, for the chooser to offer again.
+    var recentAddresses: [String] {
+        UserDefaults.standard.stringArray(forKey: Self.recentKey) ?? []
+    }
+
+    private func rememberAddress(_ url: URL) {
+        var s = url.absoluteString
+        if s.hasPrefix("http://") { s.removeFirst("http://".count) }
+        if s.hasSuffix("/") { s.removeLast() }
+        let recent = [s] + recentAddresses.filter { $0 != s }
+        UserDefaults.standard.set(Array(recent.prefix(3)), forKey: Self.recentKey)
     }
 
     private let decoder: JSONDecoder = {
@@ -110,6 +130,7 @@ final class ChartplotterClient: ObservableObject {
             UserDefaults.standard.set(rememberName, forKey: Self.savedNameKey)
         } else {
             UserDefaults.standard.removeObject(forKey: Self.savedNameKey)
+            rememberAddress(normalized)
         }
         startPolling()
     }
@@ -125,14 +146,44 @@ final class ChartplotterClient: ObservableObject {
     }
 
     /// One quick probe: is a chartplotter answering at this URL? Used for
-    /// remembered manual entries, which have no Bonjour name to watch for.
+    /// manual entries, which have no Bonjour name to watch for. Checks who
+    /// answered, not just that something did: other web servers run on the
+    /// same machines.
     nonisolated static func isReachable(_ url: URL) async -> Bool {
         var req = URLRequest(url: url.appendingPathComponent("api/info"))
         req.timeoutInterval = 3
-        guard let (_, resp) = try? await URLSession.shared.data(for: req),
-            (resp as? HTTPURLResponse)?.statusCode == 200
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+            (resp as? HTTPURLResponse)?.statusCode == 200,
+            let who = try? JSONDecoder().decode(ServiceName.self, from: data)
         else { return false }
-        return true
+        return who.service == "viam-chartplotter"
+    }
+
+    /// Ports boats run the chartplotter on; 8888 is the module's default.
+    private nonisolated static let usualPorts = [8888, 8880]
+
+    /// The chartplotter at a typed address: the address itself, else the
+    /// same host on one of the usual ports. Nil when none of them answers.
+    nonisolated static func findServer(at url: URL) async -> URL? {
+        var candidates = [url]
+        for port in usualPorts where port != url.port {
+            var c = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            c?.scheme = "http"
+            c?.port = port
+            c?.path = "/"
+            if let other = c?.url { candidates.append(other) }
+        }
+        // Probe together so a dead address costs one timeout, not three.
+        return await withTaskGroup(of: (Int, Bool).self) { group in
+            for (i, candidate) in candidates.enumerated() {
+                group.addTask { (i, await isReachable(candidate)) }
+            }
+            var best: Int?
+            for await (i, ok) in group where ok {
+                best = min(best ?? i, i)
+            }
+            return best.map { candidates[$0] }
+        }
     }
 
     func disconnect() {
@@ -146,6 +197,7 @@ final class ChartplotterClient: ObservableObject {
         anchor = nil
         track = []
         sogHistory.clear()
+        motion = MotionDetector()
         closingHistory.clear()
         lastError = nil
         consecutiveFailures = 0
@@ -180,7 +232,10 @@ final class ChartplotterClient: ObservableObject {
         }
         do {
             state = try await get("api/state") as BoatState
-            if let sog = state?.sogKn { sogHistory.add(sog) }
+            if let sog = state?.sogKn {
+                sogHistory.add(sog)
+                motion.add(sog)
+            }
             lastError = nil
             consecutiveFailures = 0
         } catch let error as APIError {
@@ -215,7 +270,10 @@ final class ChartplotterClient: ObservableObject {
         let now = Date()
         info = DemoBoat.info
         state = demo.state(at: now)
-        if let sog = state?.sogKn { sogHistory.add(sog) }
+        if let sog = state?.sogKn {
+            sogHistory.add(sog)
+            motion.add(sog)
+        }
         if tick % 5 == 0 { route = demo.route(at: now) }
         if tick % 30 == 0 { track = demo.track(at: now) }
     }
