@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_appauth/flutter_appauth.dart';
 import 'package:viam_sdk/viam_sdk.dart';
 
+import 'machine_keys.dart';
 import 'oauth_config.dart';
 import 'token_store.dart';
 
@@ -212,10 +213,30 @@ class ViamSession extends ChangeNotifier {
     }
   }
 
+  /// Sign out on the user's request. Also deletes the machine keys this device
+  /// created: they are owner credentials that would otherwise keep working
+  /// without the account. A session that merely expired keeps them, since the
+  /// same user is about to sign back in.
   Future<void> signOut() async {
+    await _deleteMachineKeys();
     await _clear();
     viam = null;
     _set(AuthStatus.signedOut);
+  }
+
+  /// Bounded so that signing out offline still works; keys not deleted in time
+  /// stay queued and go the next time someone signs in and connects.
+  Future<void> _deleteMachineKeys() async {
+    final keys = MachineKeys();
+    try {
+      await keys.retireAll();
+      await () async {
+        await validAccessToken();
+        final v = viam;
+        if (v != null) await keys.deleteRetired(v);
+      }()
+          .timeout(const Duration(seconds: 5));
+    } catch (_) {}
   }
 
   /// Hand back a valid access token, refreshing first if it's expired. The

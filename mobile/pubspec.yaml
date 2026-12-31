@@ -40,6 +40,8 @@ dependencies:
   wakelock_plus: ^1.2.0
   # Open a web search for an AIS vessel in the system browser.
   url_launcher: ^6.3.0
+  # Device model in the machine API key's name, to spot stale keys.
+  device_info_plus: ^11.2.0
 
 dev_dependencies:
   flutter_test:
