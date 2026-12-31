@@ -4,8 +4,8 @@ struct ContentView: View {
     @EnvironmentObject var client: ChartplotterClient
 
     var body: some View {
-        if let base = client.baseURL {
-            ChartScreen(baseURL: base)
+        if client.baseURL != nil {
+            ChartScreen()
         } else {
             DiscoveryView()
         }
@@ -198,7 +198,6 @@ enum DisplayMode: String, CaseIterable {
 
 struct ChartScreen: View {
     @EnvironmentObject var client: ChartplotterClient
-    let baseURL: URL
 
     @State private var fullScreenCamera: CameraID?
     @State private var isPanning = false
