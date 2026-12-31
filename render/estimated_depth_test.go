@@ -112,12 +112,48 @@ func TestEstimatedDepthSoundings(t *testing.T) {
 	}
 	img := renderFills(t, r, z, x, y, RenderOptions{SafeDepthM: 2, overlayOnly: true})
 	test.That(t, ink(img, 0, 120), test.ShouldBeGreaterThan, 0)
-	covered := detailedChartCovers([]*mongoFeature{detailed}, func(lon, lat float64) (float64, float64) {
+	covered := r.chartCovers([]*mongoFeature{detailed}, func(lon, lat float64) (float64, float64) {
 		mx, my := lonLatToMerc(lon, lat)
 		return (mx - x0) / (x1 - x0) * 256, (y1 - my) / (y1 - y0) * 256
 	})
 	test.That(t, covered(100, 60), test.ShouldBeTrue)
 	test.That(t, covered(100, 200), test.ShouldBeFalse)
+}
+
+func TestEstimatedDepthKeepsMissedShoals(t *testing.T) {
+	const z, x, y = 12, 1172, 1759
+	dir := t.TempDir()
+	// 5 m everywhere but for a drying patch in the top left corner.
+	writeEstimate(t, dir, "a", z, x, y, func(px, py int) uint8 {
+		if px < 40 && py < 40 {
+			return 2
+		}
+		return 50
+	})
+	r := NewENCRenderer(logging.NewTestLogger(t))
+	test.That(t, r.SetEstimatedDepthDir(dir), test.ShouldBeNil)
+	x0, y0, x1, y1 := tileBBoxMercator(tileXYZ{x: x, y: y, z: z})
+	at := func(px, py float64) (float64, float64) {
+		return mercToLonLat(x0+px/256*(x1-x0), y1-py/256*(y1-y0))
+	}
+	patch := func(id, class string, scale int, px, py float64) *mongoFeature {
+		lon0, lat0 := at(px-6, py+6)
+		lon1, lat1 := at(px+6, py-6)
+		f := square(id, class, scale, lon0, lat0, lon1, lat1)
+		f.attrs["DRVAL1"], f.attrs["DRVAL2"] = -1.0, 0.0
+		return f
+	}
+	cay := patch("cay", "LNDARE", 1200000, 180, 180)
+	drying := patch("drying", "DEPARE", 1200000, 120, 180)
+	shifted := patch("shifted", "LNDARE", 1200000, 46, 46) // the estimate has this one, a little way off
+	img := renderFills(t, r, z, x, y, RenderOptions{SafeDepthM: 2, areasOnly: true}, cay, drying, shifted)
+	test.That(t, isColor(img, 181, 181, s52LANDA), test.ShouldBeTrue)
+	test.That(t, isColor(img, 121, 181, s52DEPIT), test.ShouldBeTrue)
+	test.That(t, isColor(img, 46, 46, s52LANDA), test.ShouldBeFalse)
+
+	deep := patch("deep", "DEPARE", 1200000, 180, 180)
+	deep.attrs["DRVAL1"], deep.attrs["DRVAL2"] = 0.0, 200.0
+	test.That(t, r.estimateMisses(deep), test.ShouldBeFalse)
 }
 
 func TestEstimatedDepthHidesOverviewCoast(t *testing.T) {

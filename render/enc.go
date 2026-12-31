@@ -1591,6 +1591,13 @@ func (r *ENCRenderer) drawENCTile(features []*mongoFeature, z, x, y int, opts Re
 			if !estimateDrawn {
 				estimateDrawn = true
 				r.drawEstimatedDepth(dc, z, x, y, safeDepthM, transparentLand)
+				// A shoal the overview charts and the estimate doesn't show
+				// stays on the map.
+				for _, f := range features {
+					if !skip(f.class) && !(transparentLand && isLandClass(f.class)) && r.estimateMisses(f) {
+						drawFeature(dc, f, passAreas, project, scale, safeDepthM, bbox, z, style)
+					}
+				}
 			}
 		}
 		for _, f := range features {
@@ -1641,7 +1648,7 @@ func (r *ENCRenderer) drawENCTile(features []*mongoFeature, z, x, y int, opts Re
 	// exactly the ones we want to keep (see queryTileFeatures alwaysClasses).
 	hasEstimate := r.estimatedTile(z, x, y) != nil
 	for _, f := range features {
-		if hasEstimate && estimateReplacesCoast(f) {
+		if hasEstimate && estimateReplacesCoast(f) && !r.estimateMisses(f) {
 			continue
 		}
 		if skip(f.class) {
@@ -1691,7 +1698,7 @@ func (r *ENCRenderer) drawENCTile(features []*mongoFeature, z, x, y int, opts Re
 	}
 
 	if r.estDepth != nil && z >= estDepthLabelMinZoom {
-		r.drawEstimatedSoundings(dc, z, x, y, detailedChartCovers(features, project))
+		r.drawEstimatedSoundings(dc, z, x, y, r.chartCovers(features, project))
 	}
 
 	// --- point pass --- (scale-windowed).

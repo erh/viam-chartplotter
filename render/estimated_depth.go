@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/fogleman/gg"
 	"golang.org/x/image/font/basicfont"
@@ -40,12 +41,20 @@ const (
 
 	estDepthMaxNativeZoom = 20
 	estDepthLabelMinZoom  = 13
+
+	// Overview charts here can be off by several hundred metres, so a charted
+	// shoal counts as seen if the estimate has one this close.
+	estDepthShoalSearchDeg = 0.007
+	estDepthShoalMaxDeg    = 0.1 // bigger ones are islands and banks, always seen
+	estDepthShoalZoom      = 12
+	estDepthShoalDM        = 10
 )
 
 type estimatedDepth struct {
 	dir     string
 	maxZoom int
 	version string
+	missed  sync.Map // feature id -> bool, see estimateMisses
 }
 
 func openEstimatedDepth(dir string) (*estimatedDepth, error) {
@@ -218,12 +227,15 @@ func (r *ENCRenderer) estimatedTile(z, x, y int) *image.Gray {
 // replace the estimate.
 func ownsDepth(f *mongoFeature) bool { return f.scale < estDepthOverviewScale }
 
-// detailedChartCovers returns a test for whether a more detailed chart paints
-// land or water at a tile pixel.
-func detailedChartCovers(features []*mongoFeature, project func(lon, lat float64) (float64, float64)) func(px, py float64) bool {
+// chartCovers returns a test for whether a chart is painted over the estimate at
+// a tile pixel.
+func (r *ENCRenderer) chartCovers(features []*mongoFeature, project func(lon, lat float64) (float64, float64)) func(px, py float64) bool {
 	var polys [][][]float64
 	for _, f := range features {
-		if !ownsDepth(f) || f.geom.Type != s57.GeometryTypePolygon || !(isLandClass(f.class) || isWaterBaseClass(f.class)) {
+		if f.geom.Type != s57.GeometryTypePolygon {
+			continue
+		}
+		if !(ownsDepth(f) && (isLandClass(f.class) || isWaterBaseClass(f.class))) && !r.estimateMisses(f) {
 			continue
 		}
 		polys = append(polys, f.geom.Coordinates)
@@ -246,4 +258,60 @@ func detailedChartCovers(features []*mongoFeature, project func(lon, lat float64
 		}
 		return false
 	}
+}
+
+// estimateMisses reports whether an overview chart has a small island or drying
+// patch where the estimate has only deeper water. The chart is kept there: it is
+// the safer of the two.
+func (r *ENCRenderer) estimateMisses(f *mongoFeature) bool {
+	if r.estDepth == nil || ownsDepth(f) || f.geom.Type != s57.GeometryTypePolygon || len(f.geom.Coordinates) == 0 {
+		return false
+	}
+	if f.class != "LNDARE" {
+		if shoalest, _ := depthRange(f); f.class != "DEPARE" || !(shoalest < 0) {
+			return false
+		}
+	}
+	if v, ok := r.estDepth.missed.Load(f.id); ok {
+		return v.(bool)
+	}
+	missed := r.findMissed(f)
+	r.estDepth.missed.Store(f.id, missed)
+	return missed
+}
+
+func (r *ENCRenderer) findMissed(f *mongoFeature) bool {
+	minLon, minLat, maxLon, maxLat := 180.0, 90.0, -180.0, -90.0
+	for _, c := range f.geom.Coordinates {
+		minLon, maxLon = min(minLon, c[0]), max(maxLon, c[0])
+		minLat, maxLat = min(minLat, c[1]), max(maxLat, c[1])
+	}
+	if maxLon-minLon > estDepthShoalMaxDeg || maxLat-minLat > estDepthShoalMaxDeg {
+		return false
+	}
+	// Every pixel of the search box, at a zoom that covers it with a few tiles.
+	z := min(estDepthShoalZoom, r.estDepth.maxZoom)
+	n := math.Exp2(float64(z)) * 256
+	pixel := func(lon, lat float64) (int, int) {
+		s := math.Sin(lat * math.Pi / 180)
+		return int((lon + 180) / 360 * n), int((0.5 - math.Log((1+s)/(1-s))/(4*math.Pi)) * n)
+	}
+	x0, y0 := pixel(minLon-estDepthShoalSearchDeg, maxLat+estDepthShoalSearchDeg)
+	x1, y1 := pixel(maxLon+estDepthShoalSearchDeg, minLat-estDepthShoalSearchDeg)
+	for ty := y0 / 256; ty <= y1/256; ty++ {
+		for tx := x0 / 256; tx <= x1/256; tx++ {
+			g := r.estimatedTile(z, tx, ty)
+			if g == nil {
+				continue
+			}
+			for py := max(y0, ty*256); py <= min(y1, ty*256+255); py++ {
+				for px := max(x0, tx*256); px <= min(x1, tx*256+255); px++ {
+					if v := g.Pix[(py-ty*256)*g.Stride+px-tx*256]; v <= estDepthShoalDM || v == estDepthLand {
+						return false
+					}
+				}
+			}
+		}
+	}
+	return true
 }

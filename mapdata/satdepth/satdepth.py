@@ -52,7 +52,9 @@ def images(tile, out, count, years):
             q = json.loads(get(BUCKET + p + p.rstrip("/").split("/")[-1] + ".json"))["properties"]
         except OSError:
             return None
-        return q["eo:cloud_cover"] + 0.3 * (q.get("s2:nodata_pixel_percentage") or 0), p
+        orbit = re.search(r"_(R\d{3})_", q.get("s2:product_uri") or "")
+        empty = q.get("s2:nodata_pixel_percentage") or 0
+        return None if empty > 98 else (q["eo:cloud_cover"], p, orbit and orbit[1])
 
     def read(job):
         with rasterio.open(BUCKET + job[0] + job[1] + ".tif") as s:
@@ -62,7 +64,11 @@ def images(tile, out, count, years):
 
     with ThreadPoolExecutor(16) as ex:
         found = [p for r in ex.map(listing, [(y, m) for y in years for m in range(1, 13)]) for p in r]
-        scenes = [p for _, p in sorted(x for x in ex.map(score, found) if x)[:count]]
+        # Each orbit covers a different part of the tile, so take the clearest of each.
+        orbits = {}
+        for _, p, orbit in sorted((x for x in ex.map(score, found) if x), key=lambda x: x[:2]):
+            orbits.setdefault(orbit, []).append(p)
+        scenes = [p for ps in orbits.values() for p in ps[:count]]
         jobs = [(p, b) for p in scenes for b in BANDS]
         got = dict(zip(jobs, ex.map(read, jobs)))
     px = {b: np.stack([got[(p, b)][0] for p in scenes]) for b in BANDS}
@@ -99,7 +105,7 @@ def images(tile, out, count, years):
     with ThreadPoolExecutor(4) as ex:
         comp = np.concatenate(list(ex.map(strip, range(0, SIZE, 305))), 1)
     np.savez(out / f"{tile}.npz", comp=comp, tr=np.array(tr)[:6], crs=crs, scenes=[p.split("/")[-2] for p in scenes])
-    print(tile, "from", len(scenes), "scenes")
+    print(tile, "from", len(scenes), "scenes in", len(orbits), "orbits")
 
 
 # --- soundings --------------------------------------------------------------
@@ -247,7 +253,7 @@ def estimate(path, lat, lon, depth, done):
     code = np.where(hidden, NODATA, np.floor(np.clip(np.nan_to_num(d), 0, MAX_SHOWN_M) * 10)).astype("u1")
     # The rim of an image has half-empty pixels that look like land, and so does
     # a stray boat or breaker in deep water.
-    inside = binary_erosion(comp[5] >= 3, iterations=4, border_value=1)
+    inside = binary_erosion(comp[5] >= 3, iterations=10, border_value=1)
     code[~inside] = NODATA
     land = (comp[3] > 900) & inside
     ids, _ = label(land, np.ones((3, 3)))
@@ -324,7 +330,7 @@ def main():
     a = sub.add_parser("images", help="download and combine satellite images for one Sentinel-2 tile")
     a.add_argument("tile", help="for example 18RTN")
     a.add_argument("--work", type=Path, required=True)
-    a.add_argument("--count", type=int, default=10)
+    a.add_argument("--count", type=int, default=8, help="scenes from each orbit")
     a.add_argument("--years", type=int, nargs="+", required=True)
     a = sub.add_parser("tide", help="fit the tide to anchored soundings")
     a.add_argument("soundings", nargs="+")
