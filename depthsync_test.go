@@ -2,9 +2,13 @@ package vc
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"go.viam.com/test"
+
+	"github.com/erh/viam-chartplotter/mapdata/satdepth"
 )
 
 func TestDepthSyncConfig(t *testing.T) {
@@ -31,4 +35,21 @@ func TestDepthSyncConfig(t *testing.T) {
 			t.Errorf("%s: %v", raw, err)
 		}
 	}
+}
+
+func TestDepthSyncWaitsForABoatItHasNothingFrom(t *testing.T) {
+	b := &satdepth.Builder{Dir: t.TempDir(), Boats: []satdepth.Boat{{Name: "a", MachineID: "a"}, {Name: "b", MachineID: "b"}}}
+	failed := map[string]string{"b": "no access"}
+	write := func(path string) {
+		test.That(t, os.MkdirAll(filepath.Dir(path), 0o755), test.ShouldBeNil)
+		test.That(t, os.WriteFile(path, []byte("{}"), 0o644), test.ShouldBeNil)
+	}
+	// The first depths are better than none.
+	test.That(t, boatToWaitFor(b, failed), test.ShouldEqual, "")
+	write(filepath.Join(b.Dir, "current", "report.json"))
+	test.That(t, boatToWaitFor(b, failed), test.ShouldEqual, "b")
+	test.That(t, boatToWaitFor(b, nil), test.ShouldEqual, "")
+	// Soundings from before it failed still count.
+	write(filepath.Join(b.Boats[1].Dir(b.SoundingsDir()), "2026-04-01.csv.gz"))
+	test.That(t, boatToWaitFor(b, failed), test.ShouldEqual, "")
 }
