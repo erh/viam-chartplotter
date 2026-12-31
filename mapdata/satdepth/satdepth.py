@@ -27,7 +27,7 @@ SPEEDS = np.array([28.9841042, 30.0, 28.4397295, 15.0410686, 13.9430356])  # M2 
 MAX_FIT_M = 12.0    # the colour stops changing with depth around here
 MAX_SHOWN_M = 10.0  # and errors grow before that
 VISIBLE_LN_GREEN = 5.9  # darker green than this is water too deep to see through
-MARGIN_M = 0.3      # taken off every estimate, to err shallow
+MARGIN_M = 0.3      # taken off every estimate, to err shallow; twice that with no soundings near
 MIN_CELLS = 500     # soundings, or depths from neighbours, a tile needs for its own fit
 LAND, DEEP, NODATA = 253, 254, 255  # DEEP: the image shows no bottom
 
@@ -162,7 +162,7 @@ def tide(paths, out):
 
 def nearby_error(rows, cols, at_rows, at_cols, residual):
     """The error the boat measured near each point, fading out over about a mile."""
-    d, j = cKDTree(np.c_[at_rows, at_cols]).query(np.c_[rows, cols], k=min(24, len(residual)))
+    d, j = cKDTree(np.c_[at_rows, at_cols]).query(np.c_[rows, cols], k=np.arange(1, min(24, len(residual)) + 1))
     w = np.exp(-d / 60.0)
     return (w * residual[j]).sum(1) / (w.sum(1) + 1.0)
 
@@ -238,9 +238,10 @@ def held_out(x, y, rr, cc):
     return guess
 
 
-def estimate(path, cells, done, general):
-    """Depth codes for a tile. general is the fit to every sounded tile, for one
-    with too few soundings and no shallow water shared with a finished tile."""
+def estimate(path, cells, done, general=None):
+    """Depth codes for a tile, or None if it has too few soundings and shares no
+    shallow water with a finished tile. general, the fit to every sounded tile,
+    is for those that never will."""
     z = np.load(path)
     comp, tr, crs = z["comp"], z["tr"], str(z["crs"])
     x, y, rr, cc = cells
@@ -251,8 +252,13 @@ def estimate(path, cells, done, general):
         how += f", {len(by)} from neighbours"
     near = y < MAX_FIT_M
     x, y, rr, cc = x[near], y[near], rr[near], cc[near]
-    m = fit(x, y) if len(y) >= MIN_CELLS else general
-    if m is general:
+    margin = MARGIN_M
+    if len(y) >= MIN_CELLS:
+        m = fit(x, y)
+    elif general is None:
+        return None
+    else:
+        m, margin = general, 2 * MARGIN_M
         how += ", so using the fit to all tiles"
     print(f"{path.stem}: {how}", flush=True)
 
@@ -263,7 +269,7 @@ def estimate(path, cells, done, general):
         coarse = nearby_error(gr.ravel(), gc.ravel(), rr, cc, y - m.predict(x[:, :3] - 6)).reshape(gr.shape)
         for i in range(0, SIZE, 610):
             d[i:i + 610] += map_coordinates(coarse, np.mgrid[i:i + 610, 0:SIZE] / 10, order=1)
-    d -= MARGIN_M
+    d -= margin
 
     seen = uniform_filter((np.nan_to_num(comp[1]) > VISIBLE_LN_GREEN).astype("f4"), 15) > 0.7
     # A patch is either mostly within reach or it is deep water with noise in it.
@@ -429,9 +435,19 @@ def build(work, paths, tide_file, transducer, out, zoom):
     if len(known) > 1:
         score("In whole tiles it wasn't shown:", y, np.concatenate(
             [pooled(f).predict(cells[f][0][:, :3] - 6) for f in known]))
-    general, grids = pooled(), []
-    for f in paths:
-        grids.append(estimate(f, cells[f], grids, general))
+    general, grids, waiting = pooled(), [], paths
+    while waiting:
+        later = []
+        for f in waiting:
+            got = estimate(f, cells[f], grids)
+            if got:
+                grids.append(got)
+            else:
+                later.append(f)
+        if len(later) == len(waiting):  # no neighbour can help any of them
+            f = later.pop(0)
+            grids.append(estimate(f, cells[f], grids, general))
+        waiting = later
 
     tiles = {}
     with ProcessPoolExecutor(6) as ex:
