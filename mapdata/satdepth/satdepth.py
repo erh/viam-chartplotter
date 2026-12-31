@@ -33,8 +33,8 @@ MAX_SHOWN_M = 10.0  # and errors grow before that
 VISIBLE_LN_GREEN = 5.6  # deep water is 4.7 to 5.4 in every tile, and a bottom at 8 m about 6.4
 FAR_M = 2000        # this far from any sounding, the map also heeds NOAA's overview depths
 MARGIN_M = 0.3      # least taken off every estimate, to err shallow; twice as much with no soundings near
-MAX_MARGIN_M = 1.0
-MAX_TOO_DEEP = 0.04 # the margin grows until this share of the boats' soundings, or fewer, is over 1 m too deep
+MAX_MARGIN_M = 1.5
+MAX_TOO_DEEP = 0.04 # the margin grows until this share of the boats' soundings, or fewer, is over 1 m too deep at any depth to 8 m
 MIN_TIDE_HOURS = 200
 MIN_CELLS = 500     # soundings, or depths from neighbours, a tile needs for its own fit
 FAR = 101           # added to the code of an estimate that far out
@@ -638,8 +638,9 @@ def estimate(path, cells, done, margin, general=None):
 def safe_margin(y, guess):
     """How much to take off so that few places are much shallower than the map says."""
     for margin in np.arange(MARGIN_M, MAX_MARGIN_M, 0.1):
-        shown = np.isfinite(guess) & (guess - margin < MAX_SHOWN_M) & (y < 8)
-        if (guess - margin - y > 1)[shown].mean() <= MAX_TOO_DEEP:
+        shown = np.isfinite(guess) & (guess - margin < MAX_SHOWN_M)
+        bands = [shown & (y >= lo) & (y < hi) for lo, hi in ((0, 3), (3, 5), (5, 8))]
+        if all((guess - margin - y > 1)[b].mean() <= MAX_TOO_DEEP for b in bands if b.sum() >= 200):
             return float(margin)
     return MAX_MARGIN_M
 
