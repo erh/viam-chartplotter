@@ -1577,6 +1577,9 @@ func (r *ENCRenderer) drawENCTile(features []*mongoFeature, z, x, y int, opts Re
 		return false
 	}
 
+	estimate := limitFarEstimate(r.estimatedTile(z, x, y), features, project)
+	measured := r.measuredTile(z, x, y)
+
 	// --- area pass: a single coarsest→finest pass (features are sorted that
 	// way) so the finest cell's polygon wins per pixel. This is what makes a
 	// fine-cell barrier-island LNDARE paint over a coarse-cell shallow DEPARE
@@ -1590,7 +1593,7 @@ func (r *ENCRenderer) drawENCTile(features []*mongoFeature, z, x, y int, opts Re
 		drawEstimate := func() {
 			if !estimateDrawn {
 				estimateDrawn = true
-				r.drawEstimatedDepth(dc, z, x, y, safeDepthM, transparentLand)
+				r.drawEstimatedDepth(dc, estimate, measured, safeDepthM, transparentLand)
 				// A shoal the overview charts and the estimate doesn't show
 				// stays on the map.
 				for _, f := range features {
@@ -1646,9 +1649,8 @@ func (r *ENCRenderer) drawENCTile(features []*mongoFeature, z, x, y int, opts Re
 	// Depth contours (DEPCNT) also bypass the window: they're the depth signal
 	// at overview zoom and the coarse-cell ones the window would drop are
 	// exactly the ones we want to keep (see queryTileFeatures alwaysClasses).
-	hasEstimate := r.estimatedTile(z, x, y) != nil
 	for _, f := range features {
-		if hasEstimate && estimateReplacesCoast(f) && !r.estimateMisses(f) {
+		if estimate != nil && estimateReplacesCoast(f) && !r.estimateMisses(f) {
 			continue
 		}
 		if skip(f.class) {
@@ -1697,8 +1699,8 @@ func (r *ENCRenderer) drawENCTile(features []*mongoFeature, z, x, y int, opts Re
 		drawFeature(dc, f, passLines, project, scale, safeDepthM, bbox, z, style)
 	}
 
-	if r.estDepth != nil && z >= estDepthLabelMinZoom {
-		r.drawEstimatedSoundings(dc, z, x, y, r.chartCovers(features, project))
+	if (estimate != nil || measured != nil) && z >= estDepthLabelMinZoom {
+		drawEstimatedSoundings(dc, estimate, measured, r.chartCovers(features, project))
 	}
 
 	// --- point pass --- (scale-windowed).

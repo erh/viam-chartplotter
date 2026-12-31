@@ -26,9 +26,10 @@ BANDS = ("B02", "B03", "B04", "B08", "SCL")
 SPEEDS = np.array([28.9841042, 30.0, 28.4397295, 15.0410686, 13.9430356])  # M2 S2 N2 K1 O1
 MAX_FIT_M = 12.0    # the colour stops changing with depth around here
 MAX_SHOWN_M = 10.0  # and errors grow before that
-VISIBLE_LN_GREEN = 5.9  # darker green than this is water too deep to see through
+FAR_M = 10000       # this far from any sounding, the map also heeds NOAA's overview depths
 MARGIN_M = 0.3      # taken off every estimate, to err shallow; twice that with no soundings near
 MIN_CELLS = 500     # soundings, or depths from neighbours, a tile needs for its own fit
+FAR = 101           # added to the code of an estimate that far out
 LAND, DEEP, NODATA = 253, 254, 255  # DEEP: the image shows no bottom
 
 
@@ -208,9 +209,18 @@ def sounded_cells(path, lat, lon, depth):
     return visible(comp, y, cells // SIZE, cells % SIZE)
 
 
+def visible_green(comp):
+    """The darkest green that still shows a bottom: a step above deep water, which
+    differs a little from one tile to the next."""
+    water = comp[1, ::15, ::15][(comp[3, ::15, ::15] < 500) & (comp[4, ::15, ::15] >= 3)]
+    if not len(water):
+        return 5.7
+    return float(np.clip(np.percentile(water, 5) + 0.4, 5.3, 5.7))
+
+
 def visible(comp, y, rr, cc):
     x = comp[:, rr, cc].T
-    use = (x[:, 4] >= 3) & np.isfinite(x).all(1) & (x[:, 1] > VISIBLE_LN_GREEN)
+    use = (x[:, 4] >= 3) & np.isfinite(x).all(1) & (x[:, 1] > visible_green(comp))
     return x[use], y[use], rr[use], cc[use]
 
 
@@ -289,7 +299,7 @@ def estimate(path, cells, done, general=None):
             d[i:i + 610] += map_coordinates(coarse, np.mgrid[i:i + 610, 0:SIZE] / 10, order=1)
     d -= margin
 
-    seen = uniform_filter((np.nan_to_num(comp[1]) > VISIBLE_LN_GREEN).astype("f4"), 15) > 0.7
+    seen = uniform_filter((np.nan_to_num(comp[1]) > visible_green(comp)).astype("f4"), 15) > 0.7
     # A patch is either mostly within reach or it is deep water with noise in it.
     deep = uniform_filter((np.nan_to_num(d, nan=99) > MAX_SHOWN_M).astype("f4"), 25) > 0.4
     known = np.isfinite(d) & (comp[4] >= 3)
@@ -331,7 +341,7 @@ def tile_pixel(lat, lon, zoom):
     return ((lon + 180) / 360 * n).astype(int), y.astype(int)
 
 
-def write_pyramid(tiles, out, zoom, keep):
+def write_pyramid(tiles, out, zoom, keep, far=None):
     """Write tiles and every zoom above them. keep picks which of four sorted
     pixels, shallowest first, stands for them one zoom out."""
     names = []
@@ -339,6 +349,8 @@ def write_pyramid(tiles, out, zoom, keep):
         for (tx, ty), v in tiles.items():
             d = out / str(z) / str(tx)
             d.mkdir(parents=True, exist_ok=True)
+            if far:
+                v = np.where((v < LAND) & far(z, tx, ty), v + FAR, v).astype("u1")
             Image.fromarray(v).save(d / f"{ty}.png", optimize=True)
         names.append(f"z{z}:{len(tiles)}")
         up = {}
@@ -407,8 +419,11 @@ def measured_tiles(lat, lon, depth, estimate_tiles, zoom, est_zoom):
 
 
 def to_tiles(grid, zoom):
-    """Cut one Sentinel-2 tile into map tiles."""
+    """Cut one Sentinel-2 tile into map tiles, with each pixel's distance from the
+    edge of the image so overlapping ones can be blended."""
     code, tr, crs = grid
+    full = np.pad(code[::10, ::10] != NODATA, 1)
+    inner = distance_transform_edt(full)[1:-1, 1:-1].astype("f4")
     corners = [(tr[2] + i * tr[0], tr[5] + j * tr[4]) for i in (0, SIZE) for j in (0, SIZE)]
     lon, lat = transform(crs, "EPSG:4326", *zip(*corners))
     xs, ys = tile_pixel(np.array(lat), np.array(lon), zoom)
@@ -424,8 +439,37 @@ def to_tiles(grid, zoom):
             v = np.full(256 * 256, NODATA, "u1")
             v[ok] = code[r[ok], c[ok]]
             if (v != NODATA).any():
-                tiles[tx, ty] = v.reshape(256, 256)
+                w = np.zeros(256 * 256, "f4")
+                w[ok] = inner[r[ok] // 10, c[ok] // 10]
+                w[v == NODATA] = 0
+                tiles[tx, ty] = v.reshape(256, 256), w.reshape(256, 256)
     return tiles
+
+
+def blend(a, b):
+    """Average two depths by weight. Where only one sees a bottom or land, take
+    the one further from its image's edge."""
+    (va, wa), (vb, wb) = a, b
+    depths = (va < LAND) & (vb < LAND)
+    v = np.where(wa >= wb, va, vb)
+    mean = (va * wa + vb * wb) / np.maximum(wa + wb, 1e-6)
+    v = np.where(depths & (wa + wb > 0), np.floor(mean), v).astype("u1")
+    return v, np.where(depths, wa + wb, np.maximum(wa, wb))
+
+
+def far_from_soundings(lat, lon):
+    """A test for map pixels more than FAR_M from any sounding."""
+    ref, k = np.radians(24.0), 111320.0
+    pts = np.unique(np.round(np.c_[lat * k, lon * k * np.cos(ref)] / 500), axis=0) * 500
+    tree = cKDTree(pts)
+
+    def far(z, tx, ty):
+        g = np.arange(8, 256, 16)
+        px, py = np.meshgrid(tx * 256 + g, ty * 256 + g)
+        lo, la = lonlat(z, px.ravel(), py.ravel())
+        d = tree.query(np.c_[la * k, lo * k * np.cos(ref)])[0].reshape(16, 16)
+        return np.kron(d > FAR_M, np.ones((16, 16), bool))
+    return far
 
 
 def build(work, paths, tide_file, transducer, out, zoom):
@@ -471,11 +515,12 @@ def build(work, paths, tide_file, transducer, out, zoom):
     with ProcessPoolExecutor(6) as ex:
         for got in ex.map(to_tiles, grids, [zoom] * len(grids)):
             for k, v in got.items():
-                # Where two images overlap, keep the shallower.
-                tiles[k] = v if k not in tiles else np.minimum(tiles[k], v)
+                tiles[k] = v if k not in tiles else blend(tiles[k], v)
+    tiles = {k: v for k, (v, _) in tiles.items()}
     write_pyramid(measured_tiles(p[:, 0], p[:, 1], depth, tiles, zoom + 1, zoom), out / "measured", zoom + 1, 0)
     # One zoom out, the second shallowest of four pixels.
-    write_pyramid({k: v for k, v in tiles.items() if (v <= LAND).any()}, out, zoom, 1)
+    write_pyramid({k: v for k, v in tiles.items() if (v <= LAND).any()}, out, zoom, 1,
+                  far_from_soundings(p[:, 0], p[:, 1]))
     (out / "VERSION").write_text(json.dumps({"soundings": len(p), "made": str(np.datetime64("now"))}) + "\n")
 
 

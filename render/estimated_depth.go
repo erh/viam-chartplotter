@@ -35,7 +35,8 @@ import (
 // detailed chart covers it, it is marked with dots and "~" depths, and nothing
 // but the renderer reads it: auto-routing does not.
 const (
-	estDepthMaxDM  = 200 // 20 m or more
+	estDepthMaxDM  = 200 // 20 m or more, for a measured depth
+	estDepthFar    = 101 // from here up, an estimate more than 10 km from any sounding
 	estDepthLand   = 253
 	estDepthNoData = 255 // 254 is where the bottom can't be seen
 
@@ -50,7 +51,8 @@ const (
 	// Overview charts here can be off by several hundred metres, so a charted
 	// shoal counts as seen if the estimate has one this close.
 	estDepthShoalSearchDeg = 0.007
-	estDepthShoalMaxDeg    = 0.1 // bigger ones are islands and banks, always seen
+	estDepthShoalMaxDeg    = 0.3 // bigger ones are islands and banks, always seen
+	estDepthShoalShare     = 0.2 // of the charted area, that the estimate must show
 	estDepthShoalZoom      = 12
 	estDepthShoalDM        = 3 // drying, or nearly
 )
@@ -158,8 +160,7 @@ func (d *depthPyramid) tile(z, x, y int) (*image.Gray, error) {
 }
 
 // drawEstimatedDepth paints the estimate for a tile's area pass.
-func (r *ENCRenderer) drawEstimatedDepth(dc *gg.Context, z, x, y int, safeDepthM float64, transparentLand bool) {
-	g, m := r.estimatedTile(z, x, y), r.measuredTile(z, x, y)
+func (r *ENCRenderer) drawEstimatedDepth(dc *gg.Context, g, m *image.Gray, safeDepthM float64, transparentLand bool) {
 	for py := range 256 {
 		for px := range 256 {
 			v := depthCode(g, px, py)
@@ -168,18 +169,19 @@ func (r *ENCRenderer) drawEstimatedDepth(dc *gg.Context, z, x, y int, safeDepthM
 				dc.SetPixel(px, py)
 				continue
 			}
+			est, ok := estimateDM(v)
 			switch {
 			case v == estDepthLand:
 				if transparentLand {
 					continue
 				}
 				dc.SetColor(s52LANDA)
-			case v > estDepthMaxDM:
+			case !ok:
 				continue
 			case px%8 == 4 && py%8 == 4:
 				dc.SetColor(s52DEPCN) // the dots that mark an estimate
 			default:
-				dc.SetColor(estimatedDepthFill(float64(v)/10, safeDepthM))
+				dc.SetColor(estimatedDepthFill(float64(est)/10, safeDepthM))
 			}
 			dc.SetPixel(px, py)
 		}
@@ -214,11 +216,7 @@ func depthFeet(code uint8) int { return int(math.Floor(float64(code) / 10 * feet
 // drawEstimatedSoundings writes depths in feet: black for one a boat measured,
 // gray with "~" for the estimate. covered reports whether a more detailed chart
 // owns the point.
-func (r *ENCRenderer) drawEstimatedSoundings(dc *gg.Context, z, x, y int, covered func(px, py float64) bool) {
-	if z < estDepthLabelMinZoom {
-		return
-	}
-	g, m := r.estimatedTile(z, x, y), r.measuredTile(z, x, y)
+func drawEstimatedSoundings(dc *gg.Context, g, m *image.Gray, covered func(px, py float64) bool) {
 	if g == nil && m == nil {
 		return
 	}
@@ -253,7 +251,9 @@ func (r *ENCRenderer) drawEstimatedSoundings(dc *gg.Context, z, x, y int, covere
 			for py := cy - half; py <= cy+half; py++ {
 				for px := cx - half; px <= cx+half; px++ {
 					v := depthCode(g, px, py)
-					shoalest = min(shoalest, v)
+					if d, ok := estimateDM(v); ok {
+						shoalest = min(shoalest, d)
+					}
 					land = land || v == estDepthLand
 				}
 			}
@@ -378,6 +378,16 @@ func (r *ENCRenderer) findMissed(f *mongoFeature) bool {
 		s := math.Sin(lat * math.Pi / 180)
 		return int((lon + 180) / 360 * n), int((0.5 - math.Log((1+s)/(1-s))/(4*math.Pi)) * n)
 	}
+	ax, ay := pixel(minLon, maxLat)
+	bx, by := pixel(maxLon, minLat)
+	area := 0.0 // of the rings, in pixels
+	if maxLon > minLon && maxLat > minLat {
+		for _, ring := range splitRings(f.geom.Coordinates) {
+			area = max(area, math.Abs(ringSignedArea(ring)))
+		}
+		area *= float64((bx-ax+1)*(by-ay+1)) / ((maxLon - minLon) * (maxLat - minLat))
+	}
+	seen, need := 0, max(1, int(area*estDepthShoalShare))
 	x0, y0 := pixel(minLon-estDepthShoalSearchDeg, maxLat+estDepthShoalSearchDeg)
 	x1, y1 := pixel(maxLon+estDepthShoalSearchDeg, minLat-estDepthShoalSearchDeg)
 	for ty := y0 / 256; ty <= y1/256; ty++ {
@@ -388,12 +398,70 @@ func (r *ENCRenderer) findMissed(f *mongoFeature) bool {
 			}
 			for py := max(y0, ty*256); py <= min(y1, ty*256+255); py++ {
 				for px := max(x0, tx*256); px <= min(x1, tx*256+255); px++ {
-					if v := g.Pix[(py-ty*256)*g.Stride+px-tx*256]; v <= estDepthShoalDM || v == estDepthLand {
-						return false
+					v := g.Pix[(py-ty*256)*g.Stride+px-tx*256]
+					if d, ok := estimateDM(v); (ok && d <= estDepthShoalDM) || v == estDepthLand {
+						seen++
 					}
 				}
 			}
 		}
 	}
-	return true
+	return seen < need
+}
+
+// estimateDM decodes an estimate's depth in decimetres. ok is false for land and
+// for no data.
+func estimateDM(code uint8) (dm uint8, ok bool) {
+	switch {
+	case code < estDepthFar:
+		return code, true
+	case code < 2*estDepthFar:
+		return code - estDepthFar, true
+	}
+	return 0, false
+}
+
+// limitFarEstimate caps estimates far from any sounding at the deepest the
+// overview chart says the area gets, as neither can be checked there. The most
+// detailed overview wins. Shoals are left to estimateMisses.
+func limitFarEstimate(g *image.Gray, features []*mongoFeature, project func(lon, lat float64) (float64, float64)) *image.Gray {
+	if g == nil || !slices.ContainsFunc(g.Pix, func(v uint8) bool { return v >= estDepthFar && v < 2*estDepthFar }) {
+		return g
+	}
+	limit := make([]uint8, 256*256) // 0 is no limit
+	for _, f := range features {
+		if ownsDepth(f) || f.class != "DEPARE" || f.geom.Type != s57.GeometryTypePolygon {
+			continue
+		}
+		_, deepest := depthRange(f)
+		if math.IsNaN(deepest) || deepest < 1 {
+			continue
+		}
+		mask := gg.NewContext(256, 256)
+		tracePolygonPath(mask, f.geom.Coordinates, project)
+		mask.SetFillRuleEvenOdd()
+		mask.SetRGB(0, 0, 0)
+		mask.Fill()
+		img, ok := mask.Image().(*image.RGBA)
+		if !ok {
+			return g
+		}
+		dm := uint8(0)
+		if deepest*10 < estDepthFar {
+			dm = uint8(deepest * 10)
+		}
+		for i := range limit {
+			if img.Pix[4*i+3] > 127 {
+				limit[i] = dm
+			}
+		}
+	}
+	out := image.NewGray(g.Rect)
+	copy(out.Pix, g.Pix)
+	for i, v := range g.Pix {
+		if d, ok := estimateDM(v); ok && v >= estDepthFar && limit[i] > 0 && d > limit[i] {
+			out.Pix[i] = limit[i] + estDepthFar
+		}
+	}
+	return out
 }

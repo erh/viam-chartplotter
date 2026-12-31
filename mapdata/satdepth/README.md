@@ -13,6 +13,9 @@ On the chart it:
 
 - paints over overview charts (coarser than 1:500,000) and under every more
   detailed one, so NOAA wins wherever it has detail;
+- shows nothing deeper than the overview chart does, when it's more than 10 km
+  from any sounding;
+- keeps the overview's small islands and drying patches where it sees none;
 - is marked with a dot pattern, and with `~` in front of depths in feet;
 - is never used for auto-routing.
 

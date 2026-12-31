@@ -33,13 +33,13 @@ func writeEstimate(t *testing.T, dir, version string, z, x, y int, code func(px,
 	test.That(t, os.WriteFile(filepath.Join(dir, "VERSION"), []byte(version), 0o644), test.ShouldBeNil)
 }
 
-// The left half of the tile is 1.5 m, then 15 m, a land strip, and no data.
+// The left half of the tile is 1.5 m, then 10 m, a land strip, and no data.
 func testCode(px, _ int) uint8 {
 	switch {
 	case px < 128:
 		return 15
 	case px < 192:
-		return 150
+		return 100
 	case px < 224:
 		return estDepthLand
 	}
@@ -124,7 +124,7 @@ func TestEstimatedDepthSoundings(t *testing.T) {
 func TestMeasuredDepthReplacesEstimate(t *testing.T) {
 	const z, x, y = 13, 2344, 3518
 	dir := t.TempDir()
-	writeEstimate(t, dir, "a", z, x, y, func(px, py int) uint8 { return 150 })
+	writeEstimate(t, dir, "a", z, x, y, func(px, py int) uint8 { return 100 })
 	// A track 1.5 m deep down the middle of the left column of labels.
 	writeEstimate(t, filepath.Join(dir, "measured"), "", z, x, y, func(px, py int) uint8 {
 		if px >= 30 && px < 34 {
@@ -158,9 +158,42 @@ func TestMeasuredDepthReplacesEstimate(t *testing.T) {
 
 	detailed := func(px, py float64) bool { return true }
 	dc := gg.NewContext(256, 256)
-	r.drawEstimatedSoundings(dc, z, x, y, detailed)
+	drawEstimatedSoundings(dc, r.estimatedTile(z, x, y), r.measuredTile(z, x, y), detailed)
 	_, _, _, a := dc.Image().At(32, 32).RGBA()
 	test.That(t, a, test.ShouldEqual, uint32(0))
+}
+
+func TestEstimatedDepthFarFromSoundings(t *testing.T) {
+	const z, x, y = 12, 1172, 1759
+	dir := t.TempDir()
+	// 9 m, near a sounding on the left and far from any on the right.
+	writeEstimate(t, dir, "a", z, x, y, func(px, py int) uint8 {
+		if px < 128 {
+			return 90
+		}
+		return 90 + estDepthFar
+	})
+	r := NewENCRenderer(logging.NewTestLogger(t))
+	test.That(t, r.SetEstimatedDepthDir(dir), test.ShouldBeNil)
+	x0, y0, x1, y1 := tileBBoxMercator(tileXYZ{x: x, y: y, z: z})
+	minLon, minLat := mercToLonLat(x0, y0)
+	maxLon, maxLat := mercToLonLat(x1, y1)
+	area := func(cell string, scale int, top, deepest float64) *mongoFeature {
+		f := square(cell, "DEPARE", scale, minLon-.01, minLat-.01, maxLon+.01, top)
+		f.attrs["DRVAL1"], f.attrs["DRVAL2"] = 0.0, deepest
+		return f
+	}
+	opts := RenderOptions{SafeDepthM: 2, areasOnly: true}
+	bank := area("US2", 1200000, (minLat+maxLat)/2, 5.4)
+	world := area("US1", 3000000, maxLat+.01, 3)
+	img := renderFills(t, r, z, x, y, opts, bank)
+	test.That(t, isColor(img, 50, 201, s52DEPDW), test.ShouldBeTrue)
+	test.That(t, isColor(img, 200, 201, s52DEPMD), test.ShouldBeTrue) // no deeper than the bank
+	test.That(t, isColor(img, 200, 51, s52DEPDW), test.ShouldBeTrue)  // off the bank
+
+	img = renderFills(t, r, z, x, y, opts, bank, world)
+	test.That(t, isColor(img, 200, 201, s52DEPMD), test.ShouldBeTrue) // the more detailed overview wins
+	test.That(t, isColor(img, 200, 51, s52DEPMS), test.ShouldBeTrue)
 }
 
 func TestEstimatedDepthKeepsMissedShoals(t *testing.T) {
