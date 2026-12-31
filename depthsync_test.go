@@ -20,17 +20,18 @@ func TestDepthSyncConfig(t *testing.T) {
 	}
 	boat := `{"name":"b","machine_id":"id","movement_sensor":"gps","depth_sensor":"depth"`
 	for raw, ok := range map[string]bool{
-		`{"dir":"/d","regions":[{"name":"bahamas"}],"boats":[` + boat + `,"transducer_m":1.52}]}`:                     true,
-		`{"dir":"/d","regions":[{"name":"bvi","bbox":[-64.9,18.2,-64.2,18.8]}],"boats":[` + boat + `}]}`:              true,
-		`{"dir":"/d","mongo_uri":"mongodb://h","regions":[{"name":"bahamas"}],"boats":[` + boat + `}]}`:              true,
-		`{"dir":"d","regions":[{"name":"bahamas"}],"boats":[` + boat + `}]}`:                                          false,
-		`{"dir":"/d","regions":[{"name":"nowhere"}],"boats":[` + boat + `}]}`:                                         false,
-		`{"dir":"/d","regions":[],"boats":[` + boat + `}]}`:                                                           false,
-		`{"dir":"/d","regions":[{"name":"bahamas"}],"boats":[]}`:                                                      false,
-		`{"dir":"/d","regions":[{"name":"bahamas"}],"boats":[` + boat + `,"api_key":"k"}]}`:                           false,
-		`{"dir":"/d","regions":[{"name":"bahamas"}],"boats":[` + boat + `,"since":"last year"}]}`:                     false,
-		`{"dir":"/d","regions":[{"name":"bahamas"}],"boats":[` + boat + `,"transducer_m":60}]}`:                       false,
-		`{"dir":"/d","regions":[{"name":"bahamas"}],"boats":[{"name":"b","machine_id":"id","depth_sensor":"depth"}]}`: false,
+		`{"dir":"/d","regions":[{"name":"bahamas"}],"boats":[` + boat + `,"transducer_m":1.52}]}`:                              true,
+		`{"dir":"/d","regions":[{"name":"bvi","bbox":[-64.9,18.2,-64.2,18.8]}],"boats":[` + boat + `}]}`:                       true,
+		`{"dir":"/d","mongo_uri":"mongodb://h","regions":[{"name":"bahamas","chart_soundings":true}],"boats":[` + boat + `}]}`: true,
+		`{"dir":"/d","regions":[{"name":"bahamas","chart_soundings":true}],"boats":[` + boat + `}]}`:                           false,
+		`{"dir":"d","regions":[{"name":"bahamas"}],"boats":[` + boat + `}]}`:                                                   false,
+		`{"dir":"/d","regions":[{"name":"nowhere"}],"boats":[` + boat + `}]}`:                                                  false,
+		`{"dir":"/d","regions":[],"boats":[` + boat + `}]}`:                                                                    false,
+		`{"dir":"/d","regions":[{"name":"bahamas"}],"boats":[]}`:                                                               false,
+		`{"dir":"/d","regions":[{"name":"bahamas"}],"boats":[` + boat + `,"api_key":"k"}]}`:                                    false,
+		`{"dir":"/d","regions":[{"name":"bahamas"}],"boats":[` + boat + `,"since":"last year"}]}`:                              false,
+		`{"dir":"/d","regions":[{"name":"bahamas"}],"boats":[` + boat + `,"transducer_m":60}]}`:                                false,
+		`{"dir":"/d","regions":[{"name":"bahamas"}],"boats":[{"name":"b","machine_id":"id","depth_sensor":"depth"}]}`:          false,
 	} {
 		if err := check(raw); (err == nil) != ok {
 			t.Errorf("%s: %v", raw, err)

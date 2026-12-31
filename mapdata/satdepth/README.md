@@ -71,8 +71,8 @@ columns, already cleaned of false readings:
 | n | readings behind the row |
 
 `"charted": "charted.csv"` in the job adds soundings from detailed charts, as
-`lat,lon,depth` with depths from the chart's datum. `depthsync` makes that file
-when it has a `mongo_uri`. They only calibrate the images: they aren't drawn as
+`lat,lon,depth` with depths from the chart's datum, to regions with
+`"chart_soundings": true`. `depthsync` makes that file from its `mongo_uri`. They only calibrate the images: they aren't drawn as
 measured depths, and the errors in the report are at the boats' soundings alone.
 
 Every estimate has a margin taken off, to err shallow. It is 0.3 m, or more where

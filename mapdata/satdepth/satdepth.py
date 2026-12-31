@@ -897,7 +897,7 @@ def build(job):
     images_of = fetch_all(regions, Path(job["images"]), job["years"], job.get("images_newer_than", 0))
     p = read_soundings(job["boats"])
     print(f"{len(p)} soundings from {len(job['boats'])} boats", flush=True)
-    charted = read_charted(job.get("charted"))
+    charted = read_charted(job.get("charted"))  # only near regions that ask for them
     grids, kept, reports, used = [], [], [], np.zeros(len(p), bool)
     for region, paths in zip(regions, images_of):
         if not paths:
@@ -905,7 +905,7 @@ def build(job):
         w, s, e, n = extent(paths)
         here = ~used & (p[:, 0] >= s) & (p[:, 0] <= n) & (p[:, 1] >= w) & (p[:, 1] <= e)
         used |= here
-        got, depth, report = estimate_region(region["name"], paths, p[here], charted[
+        got, depth, report = estimate_region(region["name"], paths, p[here], charted[region.get("chart_soundings", False) &
             (charted[:, 0] >= s) & (charted[:, 0] <= n) & (charted[:, 1] >= w) & (charted[:, 1] <= e)])
         grids += got
         kept.append(np.c_[p[here, :2], depth])

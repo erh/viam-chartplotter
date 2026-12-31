@@ -16,19 +16,19 @@ import (
 const (
 	// Coarser charts put a sounding too far from where it was taken.
 	chartedMaxScale = 25000
-	// About how far a satellite tile reaches past the region it is there for.
-	chartedAroundDeg = 1.0
+	// How far outside a region to look. Water much farther off can be murkier.
+	chartedAroundDeg = 0.25
 )
 
 func (b *Builder) chartedFile() string { return filepath.Join(b.Dir, "charted.csv") }
 
 // FetchCharted saves the soundings of the detailed charts in and around the
-// regions, for the next Build to use beside the boats'. It returns how many.
+// regions that ask for them, for the next Build to use beside the boats'. It returns how many.
 func (b *Builder) FetchCharted(ctx context.Context, charts *mongo.Collection) (int, error) {
 	var lines []string
 	for i := range b.Regions {
 		box, ok := b.Regions[i].Box()
-		if !ok {
+		if !ok || !b.Regions[i].ChartSoundings {
 			continue
 		}
 		w, s, e, n := box[0]-chartedAroundDeg, box[1]-chartedAroundDeg, box[2]+chartedAroundDeg, box[3]+chartedAroundDeg

@@ -44,9 +44,8 @@ type DepthSyncConfig struct {
 	Regions []satdepth.Region `json:"regions"`
 	Boats   []DepthSyncBoat   `json:"boats"`
 
-	// MongoURI is a chart database, as filled by datasync, whose detailed charts'
-	// soundings are used too. They're the only shallow ones where boats rarely
-	// leave deep water.
+	// MongoURI is a chart database, as filled by datasync, for regions with
+	// chart_soundings.
 	MongoURI string `json:"mongo_uri,omitempty"`
 
 	// IntervalHours between looks for new soundings (default 168, a week).
@@ -87,6 +86,9 @@ func (c *DepthSyncConfig) Validate(path string) ([]string, []string, error) {
 	for i := range c.Regions {
 		if err := c.Regions[i].Validate(); err != nil {
 			return fail("%w", err)
+		}
+		if c.Regions[i].ChartSoundings && c.MongoURI == "" {
+			return fail("region %q: chart_soundings needs mongo_uri", c.Regions[i].Name)
 		}
 	}
 	for _, b := range c.Boats {

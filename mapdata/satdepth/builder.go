@@ -32,6 +32,8 @@ var requirements []byte
 type Region struct {
 	Name string `json:"name"`
 	BBox *Box   `json:"bbox,omitempty"`
+	// ChartSoundings also uses soundings from detailed charts in and near it.
+	ChartSoundings bool `json:"chart_soundings,omitempty"`
 }
 
 // knownRegions are roughly where the named regions are, for finding soundings.
