@@ -191,6 +191,7 @@ struct MotionDetector {
         }
         readings.append((now, sogKn))
         readings.removeAll { now.timeIntervalSince($0.at) > 30 }
+        let before = isMoving
         switch isMoving {
         case nil:
             if readings.count == 1, sogKn < 0.5 {
@@ -203,6 +204,9 @@ struct MotionDetector {
         case true?:
             if let typical = median(over: 30, to: now), typical < 0.5 { isMoving = false }
         }
+        // Judge the next change on what follows this one; readings from
+        // before it would argue for changing straight back.
+        if before != nil, isMoving != before { readings = [] }
     }
 
     /// Nil until the readings reach back that far, give or take a poll.

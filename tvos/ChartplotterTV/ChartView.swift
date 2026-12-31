@@ -478,10 +478,11 @@ private struct ChartMapRepresentable: UIViewRepresentable {
                 return
             }
             guard lastZoom >= 0, let expected = lastSetCenter else { return }
+            // One press sideways moves the map about 3% of its width.
             let span = mapView.region.span
             let dLat = abs(mapView.centerCoordinate.latitude - expected.latitude)
             let dLng = abs(mapView.centerCoordinate.longitude - expected.longitude)
-            if dLat > span.latitudeDelta * 0.05 || dLng > span.longitudeDelta * 0.05 {
+            if dLat > span.latitudeDelta * 0.02 || dLng > span.longitudeDelta * 0.02 {
                 lastSetCenter = mapView.centerCoordinate
                 onUserPan?()
             }
