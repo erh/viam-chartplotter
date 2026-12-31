@@ -477,6 +477,9 @@ struct ChartScreen: View {
             Button("Display: \(displayMode.next.rawValue)") {
                 displayModeRaw = displayMode.next.rawValue
             }
+            // tvOS has no call for this, and Apple's guidelines discourage it;
+            // if App Review objects, this button is the thing to remove.
+            Button("Quit app") { exit(0) }
             Button("Cancel", role: .cancel) {}
         }
         .onAppear {

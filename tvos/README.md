@@ -30,7 +30,7 @@ and also tries the same host on ports 8888 and 8880, so a missing or wrong
 port still finds it. The last three typed addresses that connected are offered as buttons.
 Manual choices are re-probed on launch rather than
 blindly trusted. Menu (Esc in the simulator) opens the options
-dialog — Switch boat, display mode — which is also the only
+dialog — Switch boat, display mode, Quit app — which is also the only
 focus-reachable path to those actions, since the chart map consumes
 every directional press for panning. Going back to the chooser is
 deliberate: it then waits for a pick instead of auto-connecting.
