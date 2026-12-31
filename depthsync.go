@@ -3,6 +3,7 @@ package vc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sync"
@@ -61,7 +62,7 @@ type DepthSyncBoat struct {
 	// A key that can read the boat's data, when this machine's own can't.
 	APIKeyID string `json:"api_key_id,omitempty"`
 	APIKey   string `json:"api_key,omitempty"`
-	OrgID    string `json:"org_id,omitempty"` // default whichever of its organizations has the data
+	OrgID    string `json:"org_id,omitempty"` // default its location's primary organization
 }
 
 // Validate reports a config that can't work.
@@ -265,35 +266,28 @@ func (d *depthSync) fetchBoat(ctx context.Context, i int, boxes []satdepth.Box) 
 	}
 	defer func() { _ = client.Close() }()
 	if boat.OrgID == "" {
-		orgs, err := machineOrgIDs(ctx, client.AppClient(), boat.MachineID)
-		if err != nil {
+		if boat.OrgID, err = machineOrgID(ctx, client.AppClient(), boat.MachineID); err != nil {
 			return 0, fmt.Errorf("can't look up its organization; does it need an api_key, or an org_id? %w", err)
-		}
-		if boat.OrgID, err = boat.FindOrg(ctx, client.DataClient(), orgs); err != nil {
-			return 0, err
 		}
 	}
 	return satdepth.FetchSoundings(ctx, client.DataClient(), boat, boxes, d.builder.SoundingsDir(), time.Now(), d.logger)
 }
 
-// machineOrgIDs lists the organizations a machine's location is in. Its data can
-// be under any of them.
-func machineOrgIDs(ctx context.Context, ac *app.AppClient, machineID string) ([]string, error) {
+// machineOrgID returns the primary organization of a machine's location.
+func machineOrgID(ctx context.Context, ac *app.AppClient, machineID string) (string, error) {
 	robot, err := ac.GetRobot(ctx, machineID)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	loc, err := ac.GetLocation(ctx, robot.Location)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	var ids []string
-	for _, o := range loc.Organizations {
-		if o != nil {
-			ids = append(ids, o.OrganizationID)
-		}
+	id := locationPrimaryOrgID(loc)
+	if id == "" {
+		return "", errors.New("its location has no primary organization")
 	}
-	return ids, nil
+	return id, nil
 }
 
 func (d *depthSync) Close(context.Context) error {
