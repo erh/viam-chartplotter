@@ -861,7 +861,7 @@ Each of `boats`:
 | `transducer_m` | number | `0` | how far the transducer is below the waterline, in metres. Left out, depths come out too shallow by that much |
 | `since` | string | 3 years ago | the first day to look at, `YYYY-MM-DD` |
 | `api_key_id`, `api_key` | string | this machine's own | a key that can read the boat's data, needed when it's in another organization |
-| `org_id` | string | the boat's own | the organization that has the boat's data |
+| `org_id` | string | found by looking | the organization the boat's data is stored under |
 
 ```json
 {

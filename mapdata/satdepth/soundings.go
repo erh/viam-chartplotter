@@ -178,6 +178,28 @@ func FetchSoundings(ctx context.Context, q Querier, b *Boat, boxes []Box, root s
 	return len(days), nil
 }
 
+// FindOrg returns the organization the boat's positions are stored under. A
+// shared machine's data isn't always under its primary one.
+func (b *Boat) FindOrg(ctx context.Context, q Querier, orgs []string) (string, error) {
+	var problems []error
+	for _, org := range orgs {
+		rows, err := q.TabularDataByMQL(ctx, org, []map[string]any{
+			{"$match": map[string]any{
+				"organization_id": org, "robot_id": b.MachineID,
+				"component_name": b.MovementSensor, "method_name": "Position",
+			}},
+			{"$limit": 1}, {"$project": map[string]any{"_id": 0, "robot_id": 1}},
+		}, nil)
+		if len(rows) > 0 {
+			return org, nil
+		}
+		if err != nil { // often a time out, when there is nothing to find
+			problems = append(problems, fmt.Errorf("organization %s: %w", org, err))
+		}
+	}
+	return "", errors.Join(append([]error{fmt.Errorf("found no positions from %s's %s in Viam's cloud", b.Name, b.MovementSensor)}, problems...)...)
+}
+
 func (b *Boat) match(api, component, method string, from, to time.Time) map[string]any {
 	return map[string]any{"$match": map[string]any{
 		"organization_id": b.OrgID,

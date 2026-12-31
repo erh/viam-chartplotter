@@ -3,7 +3,6 @@ package vc
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"sync"
@@ -58,7 +57,7 @@ type DepthSyncBoat struct {
 	// A key that can read the boat's data, when this machine's own can't.
 	APIKeyID string `json:"api_key_id,omitempty"`
 	APIKey   string `json:"api_key,omitempty"`
-	OrgID    string `json:"org_id,omitempty"` // default the boat's own organization
+	OrgID    string `json:"org_id,omitempty"` // default whichever of its organizations has the data
 }
 
 // Validate reports a config that can't work.
@@ -255,27 +254,37 @@ func (d *depthSync) fetchBoat(ctx context.Context, i int, boxes []satdepth.Box) 
 	}
 	defer func() { _ = client.Close() }()
 	if boat.OrgID == "" {
-		if boat.OrgID, err = machineOrgID(ctx, client.AppClient(), boat.MachineID); err != nil {
+		orgs, err := machineOrgIDs(ctx, client.AppClient(), boat.MachineID)
+		if err != nil {
 			return 0, fmt.Errorf("can't look up its organization; does it need an api_key, or an org_id? %w", err)
+		}
+		if boat.OrgID, err = boat.FindOrg(ctx, client.DataClient(), orgs); err != nil {
+			return 0, err
 		}
 	}
 	return satdepth.FetchSoundings(ctx, client.DataClient(), boat, boxes, d.builder.SoundingsDir(), time.Now(), d.logger)
 }
 
-func machineOrgID(ctx context.Context, ac *app.AppClient, machineID string) (string, error) {
+// machineOrgIDs lists the organizations a machine's location is in, the primary
+// one first. Its data can be under any of them.
+func machineOrgIDs(ctx context.Context, ac *app.AppClient, machineID string) ([]string, error) {
 	robot, err := ac.GetRobot(ctx, machineID)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	loc, err := ac.GetLocation(ctx, robot.Location)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	id := locationPrimaryOrgID(loc)
-	if id == "" {
-		return "", errors.New("its location has no primary organization")
+	var ids []string
+	for _, primary := range []bool{true, false} {
+		for _, o := range loc.Organizations {
+			if o != nil && o.Primary == primary {
+				ids = append(ids, o.OrganizationID)
+			}
+		}
 	}
-	return id, nil
+	return ids, nil
 }
 
 func (d *depthSync) Close(context.Context) error {
