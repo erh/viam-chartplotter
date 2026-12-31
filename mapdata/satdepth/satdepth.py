@@ -12,7 +12,7 @@ import rasterio
 from PIL import Image
 from rasterio.enums import Resampling
 from rasterio.warp import transform
-from scipy.ndimage import binary_erosion, label, map_coordinates, maximum_filter, uniform_filter
+from scipy.ndimage import binary_erosion, distance_transform_edt, gaussian_filter, label, map_coordinates, maximum_filter, uniform_filter
 from scipy.spatial import cKDTree
 from sklearn.linear_model import HuberRegressor
 
@@ -78,8 +78,26 @@ def images(tile, out, count, years):
 
     bad = (px["B02"] == 0) | (px["B08"] > 600) | np.isin(px["SCL"], (8, 9, 10))  # empty, land or glint, cloud
 
+    # Sun glint and haze brighten every band about equally, and water is black in
+    # near infrared, so take the near infrared off. Use the darkest fifth of each
+    # kilometre, as the bottom itself shows in it where it's very shallow.
+    def haze(i):
+        v = np.where(bad[i], np.nan, px["B08"][i].astype("f4"))
+        v = np.nanpercentile(v.reshape(SIZE // 45, 45, SIZE // 45, 45).swapaxes(1, 2).reshape(-1, 45 * 45), 20, axis=1)
+        v = v.reshape(SIZE // 45, SIZE // 45)
+        gap = ~np.isfinite(v)
+        if gap.all():
+            return np.zeros_like(v)
+        v = v[tuple(distance_transform_edt(gap, return_distances=False, return_indices=True))]
+        return gaussian_filter(v, 1)
+
+    with ThreadPoolExecutor(6) as ex:
+        dim = np.stack(list(ex.map(haze, range(len(scenes)))))
+
     def ln(band, rows, cols):
-        v = np.log(px[band][:, rows, cols].astype("f4") + 100)
+        r, c = np.arange(SIZE)[rows], np.arange(SIZE)[cols]
+        v = px[band][:, rows, cols].astype("f4") - dim[:, r // 45][:, :, c // 45]
+        v = np.log(np.maximum(v, -60) + 100)
         v[bad[:, rows, cols]] = np.nan
         return v
 
