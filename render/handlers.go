@@ -554,7 +554,7 @@ func (h *ENCHandlers) handleTile(w http.ResponseWriter, r *http.Request) {
 func (r *ENCRenderer) tileCacheKey(style RenderStyle, skipNavaids, transparentLand bool, skipClasses map[string]bool) string {
 	k := tileCacheKey(style, skipNavaids, transparentLand, skipClasses)
 	if d := r.estDepth.current(); d != nil {
-		k += "-est" + d.version
+		k += "-est" + strconv.Itoa(estDepthRulesVersion) + "-" + d.version
 	}
 	return k
 }

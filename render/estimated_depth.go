@@ -42,7 +42,10 @@ const (
 	estDepthMaxDM  = 200 // 20 m or more, for a measured depth
 	estDepthFar    = 101 // from here up, an estimate more than 2 km from any sounding
 	estDepthLand   = 253
-	estDepthNoData = 255 // 254 is where the bottom can't be seen
+	estDepthNoData = 255 // 254 is where the bottom can't be seen, and 252 estDepthShore
+
+	// estDepthRulesVersion goes up when tiles drawn from the same build change.
+	estDepthRulesVersion = 2
 
 	// estDepthOverviewScale is the compilation scale from which the estimate
 	// paints over a chart. NOAA's 1:350,000 cells show the whole bank west of
@@ -233,7 +236,9 @@ func (r *ENCRenderer) drawEstimatedDepth(dc *gg.Context, g, m *image.Gray, safeD
 					continue
 				}
 				dc.SetColor(s52LANDA)
-			case !ok:
+			case v == estDepthShore && !(px%8 == 4 && py%8 == 4):
+				dc.SetColor(s52DEPVS)
+			case !ok && v != estDepthShore:
 				continue
 			case px%8 == 4 && py%8 == 4:
 				dc.SetColor(s52DEPCN) // the dots that mark an estimate

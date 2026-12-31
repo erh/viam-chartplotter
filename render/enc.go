@@ -1578,6 +1578,9 @@ func (r *ENCRenderer) drawENCTile(features []*mongoFeature, z, x, y int, opts Re
 	}
 
 	estimate := limitFarEstimate(r.estimatedTile(z, x, y), features, project)
+	if !opts.overlayOnly {
+		estimate = r.basinTile(estimate, z, minLon, minLat, maxLon, maxLat, project)
+	}
 	measured := r.measuredTile(z, x, y)
 
 	// --- area pass: a single coarsest→finest pass (features are sorted that
