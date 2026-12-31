@@ -6,13 +6,10 @@ import SwiftUI
 /// own renderer. The boat server still provides /api and cameras.
 let checkmateTileServer = URL(string: "https://nycmaps.checkmatemaps.com/")!
 
-/// Checkmate chart tiles. Mirrors the web app's per-zoom style split:
-/// `ecdis` for the overview band, `wms` from z12 up. Unlike the web app
-/// we don't pass `navaids=0` / `skip=` at high zoom — the TV draws no
-/// vector layers, so navaids and structures stay baked into the tiles.
-final class ChartTileOverlay: MKTileOverlay {
-    private let baseURL: URL
+private let chartZooms = 7...17
 
+/// A tile layer that reports when its first batch of tiles has loaded.
+class WatchedTileOverlay: MKTileOverlay {
     /// Called once, shortly after the first batch of tiles has loaded.
     var onFirstLoad: (@MainActor () -> Void)?
     private let lock = NSLock()
@@ -20,19 +17,11 @@ final class ChartTileOverlay: MKTileOverlay {
     private var loadedAny = false
     private var settled = false
 
-    init(baseURL: URL) {
-        self.baseURL = baseURL
+    init(zooms: ClosedRange<Int>) {
         super.init(urlTemplate: nil)
-        minimumZ = 7
-        maximumZ = 17
+        minimumZ = zooms.lowerBound
+        maximumZ = zooms.upperBound
         tileSize = CGSize(width: 256, height: 256)
-    }
-
-    override func url(forTilePath path: MKTileOverlayPath) -> URL {
-        let style = path.z >= 12 ? "wms" : "ecdis"
-        // Built as a string: appendingPathComponent would percent-encode
-        // the query's "?" into the path.
-        return URL(string: "noaa-enc/tile/\(path.z)/\(path.x)/\(path.y).png?style=\(style)", relativeTo: baseURL)!
     }
 
     override func loadTile(at path: MKTileOverlayPath, result: @escaping (Data?, Error?) -> Void) {
@@ -52,6 +41,52 @@ final class ChartTileOverlay: MKTileOverlay {
             }
         }
     }
+}
+
+/// Checkmate chart tiles. Mirrors the web app's per-zoom style split:
+/// `ecdis` for the overview band, `wms` from z12 up. Unlike the web app
+/// we don't pass `navaids=0` / `skip=` at high zoom — the TV draws no
+/// vector layers, so navaids and structures stay baked into the tiles.
+final class ChartTileOverlay: WatchedTileOverlay {
+    private let baseURL: URL
+
+    init(baseURL: URL) {
+        self.baseURL = baseURL
+        super.init(zooms: chartZooms)
+    }
+
+    override func url(forTilePath path: MKTileOverlayPath) -> URL {
+        let style = path.z >= 12 ? "wms" : "ecdis"
+        // Built as a string: appendingPathComponent would percent-encode
+        // the query's "?" into the path.
+        return URL(string: "noaa-enc/tile/\(path.z)/\(path.x)/\(path.y).png?style=\(style)", relativeTo: baseURL)!
+    }
+}
+
+/// OpenStreetMap under the chart, as in the web and phone apps: chart tiles
+/// are transparent where NOAA has no chart (the BVI, say), and without this
+/// Apple's blue map shows through. Tiles the chart is known to cover are not
+/// fetched, to go easy on OSM's servers.
+final class OSMTileOverlay: WatchedTileOverlay {
+    override func url(forTilePath path: MKTileOverlayPath) -> URL {
+        URL(string: "https://tile.openstreetmap.org/\(path.z)/\(path.x)/\(path.y).png")!
+    }
+
+    override func loadTile(at path: MKTileOverlayPath, result: @escaping (Data?, Error?) -> Void) {
+        if tileFullyInUSWaters(z: path.z, x: path.x, y: path.y) {
+            result(Self.emptyTile, nil)
+            return
+        }
+        super.loadTile(at: path, result: result)
+    }
+
+    private static let emptyTile: Data = {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        return UIGraphicsImageRenderer(size: CGSize(width: 256, height: 256), format: format)
+            .pngData { _ in }
+    }()
 }
 
 final class BoatAnnotation: MKPointAnnotation {}
@@ -209,14 +244,18 @@ private struct ChartMapRepresentable: UIViewRepresentable {
                 if !co.chartAdded {
                     co.chartAdded = true
                     let chart = ChartTileOverlay(baseURL: checkmateTileServer)
-                    chart.onFirstLoad = { [weak map, weak co] in
+                    let osm = OSMTileOverlay(zooms: chartZooms)
+                    let nudge: @MainActor () -> Void = { [weak map, weak co] in
                         guard let map, let co, !co.wasPanning else { return }
                         var c = map.centerCoordinate
                         c.latitude += map.region.span.latitudeDelta * 0.01
                         co.programmaticMove(map)
                         map.setCenter(c, animated: true)
                     }
+                    chart.onFirstLoad = nudge
+                    osm.onFirstLoad = nudge
                     map.insertOverlay(chart, at: 0, level: .aboveLabels)
+                    map.insertOverlay(osm, at: 0, level: .aboveLabels)
                 }
             } else if zoom != co.lastZoom {
                 if zoom == co.pendingZoom {
