@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Polls a display-API camera endpoint (/api/camera/{name}.jpg) fast enough
-/// to look like video. The boat answers in a few milliseconds and the cameras
+/// to look like video, one request at a time. The boat answers in a few milliseconds and the cameras
 /// run at about 30 fps, so the wait between polls is nearly all of the lag.
 struct PolledCameraImage: View {
     let url: URL
@@ -188,7 +188,7 @@ struct FullScreenCameraView: View {
         ZStack(alignment: .topLeading) {
             Color.black.ignoresSafeArea()
             if let url = client.cameraURL(camera.name) {
-                PolledCameraImage(url: url, fps: 15)
+                PolledCameraImage(url: url, fps: 10)
                     .ignoresSafeArea()
             }
             Text(camera.name)
