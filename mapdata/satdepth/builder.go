@@ -37,7 +37,7 @@ type Region struct {
 }
 
 // knownRegions are roughly where the named regions are, for finding soundings.
-var knownRegions = map[string]Box{"bahamas": {-79.7, 20.5, -72.5, 27.5}}
+var knownRegions = map[string]Box{"bahamas": {-79.7, 20.5, -70.8, 27.5}}
 
 // Box returns the region's box, or false for a name that isn't known.
 func (r *Region) Box() (Box, bool) {
