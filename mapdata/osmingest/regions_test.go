@@ -19,6 +19,7 @@ const testIndex = `{"features":[
  {"properties":{"id":"us/new-york","parent":"us","urls":{"pbf":"http://x/new-york-latest.osm.pbf"}}},
  {"properties":{"id":"us/us-virgin-islands","parent":"us","urls":{"pbf":"http://x/usvi.osm.pbf"}}},
  {"properties":{"id":"ontario","parent":"canada","urls":{"pbf":"http://x/ontario.osm.pbf"}}},
+ {"properties":{"id":"yukon","parent":"canada","urls":{"poly":"http://x/yukon.poly"}}},
  {"properties":{"id":"central-america","urls":{"pbf":"http://x/ca.osm.pbf"}}}]}`
 
 func TestResolveRegion(t *testing.T) {
@@ -37,12 +38,17 @@ func TestResolveRegion(t *testing.T) {
 		"us/us-virgin-islands": "us-us-virgin-islands",
 		"ontario":              "canada-ontario",
 		"canada-ontario":       "canada-ontario",
+		"canada-yukon":         "canada-yukon",
 		"central-america":      "central-america",
 	} {
 		e, err := resolveRegion(index, name)
 		test.That(t, err, test.ShouldBeNil)
 		test.That(t, e.key(), test.ShouldEqual, key)
 	}
+
+	yukon, err := resolveRegion(index, "yukon")
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, yukon.URLs.PBF, test.ShouldEqual, "http://x/yukon-latest.osm.pbf")
 
 	_, err = resolveRegion(index, "virgin-islands")
 	test.That(t, err, test.ShouldNotBeNil)
@@ -55,6 +61,10 @@ func TestDownloadChecksFile(t *testing.T) {
 	published := hex.EncodeToString(sum[:])
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if filepath.Ext(r.URL.Path) == ".md5" {
+			if published == "" {
+				http.NotFound(w, r)
+				return
+			}
 			fmt.Fprintf(w, "%s  a-latest.osm.pbf\n", published)
 			return
 		}
@@ -81,6 +91,10 @@ func TestDownloadChecksFile(t *testing.T) {
 	left, err := os.ReadDir(dir)
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, left, test.ShouldBeEmpty)
+
+	// Geofabrik doesn't always publish a checksum.
+	published = ""
+	test.That(t, s.download(context.Background(), srv.URL+"/a", path), test.ShouldBeNil)
 }
 
 func TestRegionDue(t *testing.T) {

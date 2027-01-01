@@ -58,7 +58,8 @@ type extract struct {
 	ID     string `json:"id"`
 	Parent string `json:"parent"`
 	URLs   struct {
-		PBF string `json:"pbf"`
+		PBF  string `json:"pbf"`
+		Poly string `json:"poly"`
 	} `json:"urls"`
 }
 
@@ -206,26 +207,19 @@ func (s *RegionSync) load(ctx context.Context, e extract, st RegionStatus) (regi
 }
 
 // download fetches url to path and checks it against the .md5 Geofabrik
-// publishes beside it.
+// publishes beside it, if there is one.
 func (s *RegionSync) download(ctx context.Context, url, path string) error {
 	ctx, cancel := context.WithTimeout(ctx, downloadTimeout)
 	defer cancel()
 
-	sum, err := get(ctx, url+".md5")
-	if err != nil {
+	want, err := publishedMD5(ctx, url)
+	if errors.Is(err, errNotFound) {
+		// A download cut short still fails, on its length.
+		s.logf("osm: %s has no published checksum; loading it unchecked", filepath.Base(path))
+	} else if err != nil {
 		return err
 	}
-	defer sum.Close()
-	b, err := io.ReadAll(io.LimitReader(sum, 1024))
-	if err != nil {
-		return err
-	}
-	fields := strings.Fields(string(b))
-	if len(fields) == 0 || len(fields[0]) != 2*md5.Size {
-		return fmt.Errorf("%s.md5 isn't a checksum", url)
-	}
-	want := fields[0]
-	if have, err := fileMD5(path); err == nil && have == want {
+	if have, err := fileMD5(path); err == nil && want != "" && have == want {
 		s.logf("osm: %s is already downloaded", filepath.Base(path))
 		return nil
 	}
@@ -250,11 +244,28 @@ func (s *RegionSync) download(ctx context.Context, url, path string) error {
 	if err != nil {
 		return err
 	}
-	if got := hex.EncodeToString(h.Sum(nil)); got != want {
+	if got := hex.EncodeToString(h.Sum(nil)); want != "" && got != want {
 		return fmt.Errorf("%s: checksum is %s, want %s", url, got, want)
 	}
 	s.logf("osm: downloaded %s (%s in %s)", filepath.Base(path), HumanBytes(n), time.Since(start).Round(time.Second))
 	return os.Rename(part, path)
+}
+
+func publishedMD5(ctx context.Context, url string) (string, error) {
+	body, err := get(ctx, url+".md5")
+	if err != nil {
+		return "", err
+	}
+	defer body.Close()
+	b, err := io.ReadAll(io.LimitReader(body, 1024))
+	if err != nil {
+		return "", err
+	}
+	fields := strings.Fields(string(b))
+	if len(fields) == 0 || len(fields[0]) != 2*md5.Size {
+		return "", fmt.Errorf("%s.md5 isn't a checksum", url)
+	}
+	return fields[0], nil
 }
 
 func (s *RegionSync) fetchIndex(ctx context.Context) ([]extract, error) {
@@ -282,10 +293,18 @@ func (s *RegionSync) fetchIndex(ctx context.Context) ([]extract, error) {
 	}
 	out := make([]extract, 0, len(doc.Features))
 	for _, f := range doc.Features {
-		out = append(out, f.Properties)
+		e := f.Properties
+		// The list can lack the address of a file that is there (Yukon, in
+		// December 2026). Every file sits beside its region's outline.
+		if base, ok := strings.CutSuffix(e.URLs.Poly, ".poly"); ok && e.URLs.PBF == "" {
+			e.URLs.PBF = base + "-latest.osm.pbf"
+		}
+		out = append(out, e)
 	}
 	return out, nil
 }
+
+var errNotFound = errors.New("not found")
 
 func get(ctx context.Context, url string) (io.ReadCloser, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -299,6 +318,9 @@ func get(ctx context.Context, url string) (io.ReadCloser, error) {
 	}
 	if res.StatusCode != http.StatusOK {
 		res.Body.Close()
+		if res.StatusCode == http.StatusNotFound {
+			return nil, fmt.Errorf("%s: %w", url, errNotFound)
+		}
 		return nil, fmt.Errorf("%s: %s", url, res.Status)
 	}
 	return res.Body, nil
