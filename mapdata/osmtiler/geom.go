@@ -25,10 +25,10 @@ type LonLat struct{ Lon, Lat float64 }
 // every coordinate. Without this, drawing a single high-zoom tile from
 // a city-sized feature set would iterate ~all of them.
 type Feature struct {
-	// ID is the document _id (e.g. "us-new-york:way:123"). Populated only by
-	// the IncludeID query paths (the quad fan-out, which dedups on it);
-	// empty on the plain fetch paths, which project _id out.
+	// ID is the document _id (e.g. "us-new-york:way:123").
 	ID string
+	// Run is when the ingest that wrote this copy started (Unix seconds).
+	Run int64
 
 	Class  Class
 	Kind   GeomKind

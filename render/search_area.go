@@ -248,7 +248,7 @@ func (r *ENCRenderer) lookupSettlementState(ctx context.Context, s settlement) s
 				cur.Close(ctx)
 				return st
 			}
-			if dist < nearestDist {
+			if dist < nearestDist && !multiCountryRegions[d.Region] {
 				nearestDist, nearestRegion = dist, d.Region
 			}
 		}
@@ -312,6 +312,10 @@ func wikipediaState(tag string) string {
 	}
 	return ""
 }
+
+// multiCountryRegions are ingest regions that say nothing useful about where a
+// settlement is: Road Town isn't in Central America.
+var multiCountryRegions = map[string]bool{"central-america": true}
 
 // regionArea turns an ingest region ("us-rhode-island", "canada-nova-scotia",
 // "bahamas") into the state/province a result row should show. Unknown but

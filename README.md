@@ -16,7 +16,7 @@ several models — one serves the app, the others keep MongoDB populated.
 | [`depthsync`](#depthsync) | generic | estimates depths from satellite images and your boats' soundings |
 
 All models share one MongoDB database (default `osm`). Populate it with
-`datasync` + `weathersync` (and `make ingest-osm-*` for the OSM underlay), then
+`datasync` (with `osm_regions` for the OSM underlay) + `weathersync`, then
 point chartplotter instances at the same Mongo.
 
 ---
@@ -747,6 +747,9 @@ are skipped, so re-runs are cheap. Run on one machine in a fleet.
 | `parallel` | int | `4` | concurrent cell downloads |
 | `interval_hours` | int | `24` | sync interval |
 | `chart_dirs` | list of strings | none | absolute paths of directories to search for more charts; see below |
+| `osm_regions` | list of strings | none | OpenStreetMap regions to keep loaded; see below |
+| `osm_refresh_days` | int | `30` | how often each OpenStreetMap region is downloaded again |
+| `osm_dir` | string | OS cache dir | OpenStreetMap download directory |
 
 ```json
 {
@@ -792,8 +795,37 @@ Everything in the database is visible to anyone who can reach the chart server,
 so check that a chart's license allows that before adding it. The standalone
 `datasync` command takes the same list as repeated `--chart-dir` flags.
 
-> OSM data is **not** synced here — load it with `make ingest-osm-*` (it changes
-> slowly and is a large one-off batch).
+### OpenStreetMap regions (`osm_regions`)
+
+Land, roads, buildings and place names come from OpenStreetMap. List the regions
+to have, and each is downloaded from [Geofabrik](https://download.geofabrik.de)
+and loaded, then refreshed every `osm_refresh_days`:
+
+```json
+"attributes": {
+  "mongo_uri": "mongodb://localhost:27017",
+  "osm_regions": ["central-america", "us/florida", "us/puerto-rico", "bermuda"]
+}
+```
+
+- Use the region's id in [Geofabrik's list](https://download.geofabrik.de/index-v1-nogeom.json).
+  US states are `us/<state>`. The names of regions loaded earlier with
+  `make ingest-osm-*`, such as `us-florida` or `canada-ontario`, work too, and
+  listing one keeps that same data up to date.
+- `central-america` includes the whole Caribbean. The small islands, such as the
+  British Virgin Islands and Antigua, have no extract of their own.
+- Regions may overlap. Each feature is drawn once, from the copy loaded last, but
+  every copy takes up disk space.
+- A refresh also removes what is gone from OpenStreetMap. Taking a region off the
+  list leaves its data in the database.
+- Regions load one at a time, after the charts. In the database a region is about
+  six times the size of its download. Loading holds the region's coordinates in
+  memory, which can be several times the size of the download.
+- `{"command": "status"}` shows each region's state under `osmRegions`.
+
+The standalone `datasync` command takes the same list as repeated `--osm-region`
+flags; `--osm-only` brings them up to date and exits. `mapsync ingest` still
+loads `.osm.pbf` files you already have.
 
 ---
 

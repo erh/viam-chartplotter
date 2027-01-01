@@ -18,3 +18,13 @@ func TestDataSyncConfigChartDirs(t *testing.T) {
 	test.That(t, err, test.ShouldNotBeNil)
 	test.That(t, err.Error(), test.ShouldContainSubstring, `"maps"`)
 }
+
+func TestDataSyncConfigOSMRegions(t *testing.T) {
+	cfg := &DataSyncConfig{MongoURI: "mongodb://localhost", OSMRegions: []string{"central-america", "us/florida"}}
+	_, _, err := cfg.Validate("p")
+	test.That(t, err, test.ShouldBeNil)
+
+	cfg.OSMRegions = append(cfg.OSMRegions, " ")
+	_, _, err = cfg.Validate("p")
+	test.That(t, err, test.ShouldNotBeNil)
+}
