@@ -105,7 +105,7 @@ func (t *shoreTile) drawLines(dc *gg.Context, z int, metresPerPixel float64, cov
 	hidden := func(p [2]float64) bool { return inTile(p) && covered(p[0], p[1]) }
 	// Test short pieces of each line, as one can run in and out of a chart.
 	const edge, piece = 8, 16
-	dc.SetLineWidth(1)
+	dc.SetLineWidth(1.4) // as a chart's coast
 	dc.SetColor(s52CSTLN)
 	for _, ring := range t.Land {
 		dc.ClearPath()

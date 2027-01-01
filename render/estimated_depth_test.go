@@ -2,6 +2,7 @@ package render
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -368,4 +369,40 @@ func TestEstimatedDepthRocks(t *testing.T) {
 	img = renderFills(t, r, z, x, y, RenderOptions{SafeDepthM: 2, areasOnly: true},
 		square("US4", "LNDARE", 80000, minLon-.01, minLat-.01, maxLon+.01, maxLat+.01))
 	test.That(t, isColor(img, 40, 40, s52LANDA), test.ShouldBeTrue)
+}
+
+// Water the estimate's region has no depth or chart for is as white as a chart's
+// deep water, and land from either still shows.
+func TestEstimatedDepthRegionWaterIsDeep(t *testing.T) {
+	const z, x, y = 12, 1172, 1759
+	dir := t.TempDir()
+	writeEstimate(t, dir, "a", z, x, y, testCode)
+	x0, y0, x1, y1 := tileBBoxMercator(tileXYZ{x: x, y: y, z: z})
+	minLon, minLat := mercToLonLat(x0, y0)
+	maxLon, maxLat := mercToLonLat(x1, y1)
+	box := fmt.Sprintf("[[%f,%f,%f,%f]]", minLon-1, (minLat+maxLat)/2, maxLon+.5*(maxLon-minLon), maxLat+1)
+	test.That(t, os.WriteFile(filepath.Join(dir, "regions.json"), []byte(box), 0o644), test.ShouldBeNil)
+	r := NewENCRenderer(logging.NewTestLogger(t))
+	test.That(t, r.SetEstimatedDepthDir(dir), test.ShouldBeNil)
+	opts := RenderOptions{SafeDepthM: 2, areasOnly: true}
+
+	img := renderFills(t, r, z, x, y, opts)
+	test.That(t, isColor(img, 240, 50, s52DEPDW), test.ShouldBeTrue)
+	test.That(t, isColor(img, 240, 200, color.RGBA{}), test.ShouldBeTrue) // outside the region
+	test.That(t, isColor(img, 50, 50, s52DEPVS), test.ShouldBeTrue)
+	test.That(t, isColor(img, 208, 50, s52LANDA), test.ShouldBeTrue)
+	test.That(t, isColor(renderFills(t, r, z, x+1, y, opts), 50, 50, s52DEPDW), test.ShouldBeTrue) // a tile with no estimate
+
+	overview := square("US1", "LNDARE", 1200000, minLon-1, minLat-1, maxLon+1, maxLat+1)
+	test.That(t, isColor(renderFills(t, r, z, x, y, opts, overview), 240, 50, s52LANDA), test.ShouldBeTrue)
+	opts.TransparentLand = true
+	test.That(t, isColor(renderFills(t, r, z, x, y, opts), 240, 50, color.RGBA{}), test.ShouldBeTrue)
+}
+
+func TestContourGap(t *testing.T) {
+	levels := []float64{6, 12, 18, 24, 30}
+	test.That(t, contourGap(levels, 11, 0.1), test.ShouldAlmostEqual, 10)
+	test.That(t, contourGap(levels, 11, 2), test.ShouldAlmostEqual, 3.5) // too steep for 12, so 18
+	test.That(t, contourGap(levels, 17, 2), test.ShouldAlmostEqual, 0.5)
+	test.That(t, contourGap(levels, 3, 2), test.ShouldAlmostEqual, 7.5)
 }
