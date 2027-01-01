@@ -3775,14 +3775,15 @@
   }
 
   function setupLayers() {
-    // Explicit zIndex per tile layer so OpenLayers renders in declaration
-    // order regardless of toggle/insert sequence. Without this, toggling a
-    // layer off and back on can land it on top of layers that should sit
-    // above it (e.g. OSM ending up above checkmate after a reload).
     // Whether the OSM base lies under a chart at a tile's zoom. With the chart
     // server down there's no chart to hide OSM.
     const underChart = (z: number) =>
       (mapGlobal.view?.getZoom() ?? z) >= 7 && chartBaseActive() && noaaCacheProbeResult !== false;
+
+    // Explicit zIndex per tile layer so OpenLayers renders in declaration
+    // order regardless of toggle/insert sequence. Without this, toggling a
+    // layer off and back on can land it on top of layers that should sit
+    // above it (e.g. OSM ending up above checkmate after a reload).
     // core open street maps
     mapGlobal.layerOptions.push({
       name: "open street map",
@@ -3824,7 +3825,7 @@
             }
             loadWhiteWaterTile(src).then(
               (canvas) => t.setImage(canvas),
-              () => t.setState(TileState.ERROR),
+              () => t.setState(TileState.ERROR)
             );
           },
           transition: 250, // Faster fade-in
