@@ -841,6 +841,7 @@ see](mapdata/satdepth/README.md).
 | `dir` | string | **required** | absolute path of a directory for everything it makes. Not a RAM disk: allow about 1 GB for each 110 km square |
 | `regions` | list | **required** | areas to map, below |
 | `boats` | list | **required** | boats whose soundings to use, below |
+| `mongo_uri` | string | — | a chart database filled by `datasync`, needed for `chart_soundings` |
 | `interval_hours` | int | `168` (a week) | how often to look for new soundings; after a failure it tries again within 6 hours |
 | `image_refresh_days` | int | `365` | how long to use satellite images before downloading newer ones, from this year and last |
 
@@ -850,6 +851,7 @@ Each of `regions`:
 |-----------|------|---------|-------------|
 | `name` | string | **required** | `bahamas` is known; any other name needs a `bbox` |
 | `bbox` | [number] | — | `[west, south, east, north]` in degrees, north of the equator |
+| `chart_soundings` | bool | `false` | also calibrate with soundings from charts of 1:25,000 or finer in the region and up to 0.25° around it, for where the boats mostly sounded deep water |
 
 Each of `boats`:
 
@@ -873,9 +875,10 @@ Each of `boats`:
   "model": "erh:viam-chartplotter:depthsync",
   "attributes": {
     "dir": "/var/lib/viam-chartplotter/depth",
+    "mongo_uri": "mongodb://localhost:27017",
     "regions": [
       { "name": "bahamas" },
-      { "name": "bvi", "bbox": [-64.9, 18.2, -64.2, 18.8] }
+      { "name": "bvi", "bbox": [-65.1, 18.25, -64.2, 18.82], "chart_soundings": true }
     ],
     "boats": [
       {

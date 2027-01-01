@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"go.mongodb.org/mongo-driver/bson"
 	"go.viam.com/rdk/app"
 	"go.viam.com/rdk/logging"
 	"go.viam.com/test"
@@ -165,6 +166,29 @@ func TestReportCheck(t *testing.T) {
 	test.That(t, report(0.2, 500).Check(), test.ShouldNotBeNil)
 	test.That(t, report(0.2, 20).Check(), test.ShouldBeNil) // too few to say
 	test.That(t, (&Report{}).Check(), test.ShouldNotBeNil)
+	// Reading shallow is only a fault where the water is shallow.
+	r := report(0.02, 500)
+	r.Regions[0].NearSoundings = append(r.Regions[0].NearSoundings, Score{8, 12, 500, 1.5, 0.01})
+	test.That(t, r.Check(), test.ShouldBeNil)
+	r.Regions[0].NearSoundings[2].TooDeep = 0.2
+	test.That(t, r.Check(), test.ShouldNotBeNil)
+	r.Regions[0].NearSoundings[2] = Score{5, 8, 500, 1.5, 0.01}
+	test.That(t, r.Check(), test.ShouldNotBeNil)
+	r.Regions[0].MarginM = 1.2 // shallow on purpose
+	test.That(t, r.Check(), test.ShouldBeNil)
+}
+
+func TestChartedLines(t *testing.T) {
+	lines := func(depths []float64, coordinates ...any) []string {
+		var d chartedDoc
+		d.Geometry.Coordinates, d.Attributes.Depths = coordinates, depths
+		return d.lines()
+	}
+	test.That(t, lines([]float64{2.4}, -64.7, 18.3), test.ShouldResemble, []string{"18.300000,-64.700000,2.40\n"})
+	test.That(t, lines([]float64{2.4, 9}, bson.A{-64.7, 18.3}, bson.A{-64.8, 18.4}), test.ShouldResemble,
+		[]string{"18.300000,-64.700000,2.40\n", "18.400000,-64.800000,9.00\n"})
+	test.That(t, lines([]float64{2.4}, bson.A{-64.7, 18.3}, bson.A{-64.8, 18.4}), test.ShouldBeEmpty) // can't tell whose it is
+	test.That(t, lines(nil), test.ShouldBeEmpty)
 }
 
 func TestBuildPublishesOnlyGoodBuilds(t *testing.T) {

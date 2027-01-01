@@ -32,6 +32,8 @@ var requirements []byte
 type Region struct {
 	Name string `json:"name"`
 	BBox *Box   `json:"bbox,omitempty"`
+	// ChartSoundings also uses soundings from detailed charts in and near it.
+	ChartSoundings bool `json:"chart_soundings,omitempty"`
 }
 
 // knownRegions are roughly where the named regions are, for finding soundings.
@@ -63,6 +65,7 @@ func (r *Region) Validate() error {
 // Builder makes depth tiles in Dir, which holds:
 //
 //	soundings/  the boats' depths, a file a day (see FetchSoundings)
+//	charted.csv soundings from detailed charts (see FetchCharted)
 //	images/     a combined satellite image per tile, several hundred MB each
 //	venv/       Python and its libraries
 //	builds/     the finished tiles, newest and the one before
@@ -92,6 +95,8 @@ type RegionReport struct {
 	Tiles         int     `json:"tiles"`
 	Soundings     int     `json:"soundings"`
 	TideCorrected bool    `json:"tide_corrected"`
+	Charted       int     `json:"chart_soundings,omitempty"`
+	MarginM       float64 `json:"margin_m,omitempty"` // taken off, to err shallow
 	NearSoundings []Score `json:"near_soundings"`
 	Unvisited     []Score `json:"unvisited,omitempty"`
 }
@@ -110,6 +115,10 @@ const (
 	maxUnvisitTypical = 1.2
 	maxUnvisitTooDeep = 0.15
 	scoredToM         = 12
+	// Deeper than this, reading shallow is safe, so only too deep counts.
+	typicalToM = 8
+	// The least satdepth.py takes off, which the limits above allow for.
+	usualMarginM = 0.3
 )
 
 // Check returns an error if the build is too far off to draw.
@@ -119,9 +128,11 @@ func (r *Report) Check() error {
 	}
 	var problems []error
 	for _, region := range r.Regions {
+		// A bigger margin makes it read shallow on purpose.
+		extra := max(0, region.MarginM-usualMarginM)
 		check := func(where string, scores []Score, typical, tooDeep float64) {
 			for _, s := range scores {
-				if s.Points >= minScorePoints && s.ToM <= scoredToM && (s.TypicalErrorM > typical || s.TooDeep > tooDeep) {
+				if s.Points >= minScorePoints && s.ToM <= scoredToM && (s.TooDeep > tooDeep || (s.ToM <= typicalToM && s.TypicalErrorM > typical+extra)) {
 					problems = append(problems, fmt.Errorf("%s: %s, at %g to %g m, typically off by %g m, and %.1f%% over 1 m too deep",
 						region.Name, where, s.FromM, s.ToM, s.TypicalErrorM, s.TooDeep*100))
 				}
@@ -144,6 +155,7 @@ type job struct {
 	NewerThan int64     `json:"images_newer_than"`
 	Regions   []Region  `json:"regions"`
 	Boats     []jobBoat `json:"boats"`
+	Charted   string    `json:"charted,omitempty"`
 }
 
 type jobBoat struct {
@@ -210,6 +222,11 @@ func (b *Builder) inputs() (string, error) {
 			fmt.Fprintf(h, "\n%s %x", filepath.Base(f), sha256.Sum256(data))
 		}
 	}
+	charted, err := os.ReadFile(b.chartedFile())
+	if err != nil && !os.IsNotExist(err) {
+		return "", err
+	}
+	h.Write(charted)
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
@@ -269,6 +286,9 @@ func (b *Builder) Build(ctx context.Context, now time.Time) (bool, error) {
 	j := job{
 		Images: filepath.Join(b.Dir, "images"), Out: tmp, Regions: b.Regions,
 		Years: []int{now.Year() - 1, now.Year()}, NewerThan: newerThan.Unix(),
+	}
+	if _, err := os.Stat(b.chartedFile()); err == nil {
+		j.Charted = b.chartedFile()
 	}
 	for i := range b.Boats {
 		j.Boats = append(j.Boats, jobBoat{b.Boats[i].Dir(b.SoundingsDir()), b.Boats[i].TransducerM})

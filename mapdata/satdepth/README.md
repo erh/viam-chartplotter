@@ -70,11 +70,21 @@ columns, already cleaned of false readings:
 | depth | metres below the transducer |
 | n | readings behind the row |
 
+`"charted": "charted.csv"` in the job adds soundings from detailed charts, as
+`lat,lon,depth` with depths from the chart's datum, to regions with
+`"chart_soundings": true`. `depthsync` makes that file from its `mongo_uri`. They only calibrate the images: they aren't drawn as
+measured depths, and the errors in the report are at the boats' soundings alone.
+
+Every estimate has a margin taken off, to err shallow. It is 0.3 m, or more where
+that would leave over 5% of the boats' soundings in 0-3, 3-5 or 5-8 m more than
+1 m shallower than the map says. `report.json` has it as `margin_m`.
+
 Soundings show where a boat has been, so don't commit them.
 
 Point `estimated_depth_dir` on a chartplotter that has `mongo_uri`, or
 `-estimated-depth-dir` on `cmd/tileserver`, at the result. The images are
 Copernicus Sentinel data, free to use with that credit. The shoreline is ©
 OpenStreetMap contributors, under the ODbL. It comes from the public Overpass
-server, at most once every 25 days, and is kept in `images/shore.json`. If it can't
-be fetched the last copy is used, or none, and then land is what the images show.
+server, at most once every 25 days for each region, and is kept in `images/`. If
+it can't be fetched the last copy is used, or none, and then land is what the
+images show.
