@@ -1591,6 +1591,9 @@ func (r *ENCRenderer) drawENCTile(features []*mongoFeature, z, x, y int, opts Re
 	if !opts.overlayOnly {
 		// The satellite estimate goes over the overview charts and under every
 		// more detailed one.
+		if !transparentLand {
+			r.drawEstimatedSea(dc, project)
+		}
 		estimateDrawn := false
 		drawEstimate := func() {
 			if !estimateDrawn {

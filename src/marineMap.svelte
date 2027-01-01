@@ -21,6 +21,7 @@
   import { cursorDistance } from "./lib/cursorDistance";
   import { HOSTED_CHART_SERVER } from "./lib/chartServer";
   import { tileFullyInUSWaters } from "./lib/encCoverage";
+  import { loadWhiteWaterTile } from "./lib/osmWater";
   import { SpeedAverager, etaMinutes } from "./lib/speedAverage";
   import {
     searchChart,
@@ -45,6 +46,8 @@
   import { defaults as defaultControls } from "ol/control/defaults.js";
   import Map from "ol/Map";
   import View from "ol/View";
+  import type ImageTile from "ol/ImageTile";
+  import TileState from "ol/TileState";
   import TileLayer from "ol/layer/Tile";
   import Point from "ol/geom/Point.js";
   import LineString from "ol/geom/LineString.js";
@@ -3772,6 +3775,11 @@
   }
 
   function setupLayers() {
+    // Whether the OSM base lies under a chart at a tile's zoom. With the chart
+    // server down there's no chart to hide OSM.
+    const underChart = (z: number) =>
+      (mapGlobal.view?.getZoom() ?? z) >= 7 && chartBaseActive() && noaaCacheProbeResult !== false;
+
     // Explicit zIndex per tile layer so OpenLayers renders in declaration
     // order regardless of toggle/insert sequence. Without this, toggling a
     // layer off and back on can land it on top of layers that should sit
@@ -3802,13 +3810,23 @@
             const z = tc[0],
               x = tc[1],
               y = tc[2];
-            const viewZ = mapGlobal.view?.getZoom() ?? z;
-            // With the chart server down there's no chart to hide OSM, so load it.
-            const chartCovers = chartBaseActive() && noaaCacheProbeResult !== false;
-            if (viewZ >= 7 && chartCovers && tileFullyInUSWaters(z, x, y)) {
+            if (underChart(z) && tileFullyInUSWaters(z, x, y)) {
               return undefined;
             }
             return `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
+          },
+          // Under a chart, water no chart covers is white like the chart's.
+          // updateOnLayers refreshes the tiles when that flips.
+          tileLoadFunction: (tile, src) => {
+            const t = tile as ImageTile;
+            if (!underChart(t.getTileCoord()[0])) {
+              (t.getImage() as HTMLImageElement).src = src;
+              return;
+            }
+            loadWhiteWaterTile(src).then(
+              (canvas) => t.setImage(canvas),
+              () => t.setState(TileState.ERROR)
+            );
           },
           transition: 250, // Faster fade-in
         }),

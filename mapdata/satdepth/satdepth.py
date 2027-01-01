@@ -901,11 +901,12 @@ def build(job):
     p = read_soundings(job["boats"])
     print(f"{len(p)} soundings from {len(job['boats'])} boats", flush=True)
     charted = read_charted(job.get("charted"))  # only near regions that ask for them
-    grids, kept, reports, used = [], [], [], np.zeros(len(p), bool)
+    grids, kept, reports, boxes, used = [], [], [], [], np.zeros(len(p), bool)
     for region, paths in zip(regions, images_of):
         if not paths:
             raise SystemExit(f"{region['name']}: no satellite images")
         w, s, e, n = extent(paths)
+        boxes.append([w, s, e, n])
         here = ~used & (p[:, 0] >= s) & (p[:, 0] <= n) & (p[:, 1] >= w) & (p[:, 1] <= e)
         used |= here
         got, depth, report = estimate_region(region["name"], paths, p[here], charted[region.get("chart_soundings", False) &
@@ -935,6 +936,7 @@ def build(job):
     # One zoom out, the second shallowest of four pixels.
     write_pyramid({k: v for k, v in tiles.items() if (v <= LAND).any()}, out, zoom, 1, far_from_soundings(lat, lon))
     (out / "report.json").write_text(json.dumps({"regions": reports}, indent=1) + "\n")
+    (out / "regions.json").write_text(json.dumps(boxes) + "\n")
     (out / "VERSION").write_text(json.dumps({"soundings": len(lat), "made": str(np.datetime64("now"))}) + "\n")
 
 

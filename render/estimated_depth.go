@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"image"
 	"image/color"
@@ -37,6 +38,9 @@ import (
 //
 // A rocks/ directory is a third, with 0 where the bottom looks like rock or reef.
 //
+// A regions.json holds the [west, south, east, north] boxes it covers. Their water
+// is deep unless the estimate or a chart says otherwise.
+//
 // A shore/ directory holds OpenStreetMap's shoreline, as {z}/{x}/{y}.json.
 //
 // It is an estimate, not a survey. It only paints over overview charts, any more
@@ -49,7 +53,7 @@ const (
 	estDepthNoData = 255 // 254 is where the bottom can't be seen; for 251 and 252 see estimated_shore.go
 
 	// estDepthRulesVersion goes up when tiles drawn from the same build change.
-	estDepthRulesVersion = 2
+	estDepthRulesVersion = 3
 
 	// estDepthOverviewScale is the compilation scale from which the estimate
 	// paints over a chart. NOAA's 1:350,000 cells show the whole bank west of
@@ -74,6 +78,7 @@ type estimatedDepth struct {
 	measured *depthPyramid // the boats' own soundings, in the same format; may be nil
 	rocks    *depthPyramid // 0 where the bottom looks like rock; may be nil
 	shore    *depthPyramid // OpenStreetMap's shoreline; may be nil
+	regions  [][4]float64
 	version  string
 	missed   sync.Map // feature id -> bool, see estimateMisses
 }
@@ -110,6 +115,12 @@ func openEstimatedDepth(dir string) (*estimatedDepth, error) {
 		return nil, err
 	}
 	d := &estimatedDepth{depthPyramid: *p, version: version}
+	// Builds from before there was one don't have it.
+	if raw, err := os.ReadFile(filepath.Join(dir, "regions.json")); err == nil {
+		if err := json.Unmarshal(raw, &d.regions); err != nil {
+			return nil, fmt.Errorf("estimated depth regions: %w", err)
+		}
+	}
 	if m := filepath.Join(dir, "measured"); dirExists(m) {
 		if d.measured, err = openDepthPyramid(m); err != nil {
 			return nil, err
@@ -234,6 +245,25 @@ func (d *depthPyramid) tile(z, x, y int) (*image.Gray, error) {
 		}
 	}
 	return out, nil
+}
+
+// drawEstimatedSea paints the water of the estimate's regions as deep, for under
+// the charts and the estimate. Without it the base map's blue water would show
+// where there is neither, and look shallow beside a chart.
+func (r *ENCRenderer) drawEstimatedSea(dc *gg.Context, project func(lon, lat float64) (float64, float64)) {
+	d := r.estDepth.current()
+	if d == nil {
+		return
+	}
+	for _, b := range d.regions {
+		x0, y0 := project(b[0], b[3])
+		x1, y1 := project(b[2], b[1])
+		if x0, y0, x1, y1 = max(x0, 0), max(y0, 0), min(x1, 256), min(y1, 256); x0 < x1 && y0 < y1 {
+			dc.SetColor(s52DEPDW)
+			dc.DrawRectangle(x0, y0, x1-x0, y1-y0)
+			dc.Fill()
+		}
+	}
 }
 
 // drawEstimatedDepth paints the estimate and the shoreline for a tile's area pass.

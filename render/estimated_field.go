@@ -32,6 +32,38 @@ func depthContoursFt(z int) []float64 {
 	return []float64{6, 12, 18, 30, 60}
 }
 
+// Where the bottom is so steep that lines would run together, only these are
+// drawn, as on NOAA's charts.
+var steepContoursFt = []float64{18, 30, 60}
+
+const estContourApart = 6 // pixels
+
+// contourGap returns how far a depth is from the nearest contour line, in pixels,
+// where the bottom slopes that many feet a pixel.
+func contourGap(levels []float64, d, slope float64) float64 {
+	gap := func(levels []float64) (near, apart float64) {
+		near, apart = math.Inf(1), math.Inf(1)
+		k, _ := slices.BinarySearch(levels, d)
+		if k < len(levels) {
+			near = levels[k] - d
+		}
+		if k > 0 {
+			near = min(near, d-levels[k-1])
+			if k < len(levels) {
+				apart = levels[k] - levels[k-1]
+			}
+		} else if len(levels) > 0 {
+			apart = levels[0]
+		}
+		return near / slope, apart / slope
+	}
+	near, apart := gap(levels)
+	if apart < estContourApart {
+		near, _ = gap(steepContoursFt)
+	}
+	return near
+}
+
 // depthField is the estimate around a tile, smoothed, in the pyramid's pixels.
 type depthField struct {
 	size  int
@@ -220,16 +252,8 @@ func (f *depthField) draw(dc *gg.Context, z int, limit []uint8, safeDepthM float
 			}
 			c := estimatedDepthFill(d/feetPerMetre, safeDepthM)
 			if gx, gy := depth[i+1]-d, depth[i+n]-d; kind[i+1] == water && kind[i+n] == water {
-				k, _ := slices.BinarySearch(levels, d)
-				near := math.Inf(1)
-				if k < len(levels) {
-					near = levels[k] - d
-				}
-				if k > 0 {
-					near = min(near, d-levels[k-1])
-				}
 				if slope := math.Hypot(gx, gy); slope > 1e-4 {
-					c = mixColor(c, s52DEPCN, min(1, max(0, 1.1-near/slope)))
+					c = mixColor(c, s52DEPCN, min(1, max(0, 1.1-contourGap(levels, d, slope))))
 				}
 			}
 			dc.SetColor(c)

@@ -21,7 +21,11 @@ On the chart it:
   shallowest depth beside it, or no depth and the shallowest color where there is
   none near;
 - smooths the depths and draws contour lines, every 2 ft up to 20 ft from zoom 15.
-  The errors are about a foot, so don't read more into a line than that;
+  Where the bottom is so steep that they'd run together, only 18, 30 and 60 ft are
+  drawn, as on NOAA's charts. The errors are about a foot, so don't read more into
+  a line than that;
+- leaves water white where neither it nor a chart has a depth, over the area its
+  images cover (`regions.json`). White there means no data, or too deep to see;
 - puts `~` in front of depths in feet, and `<1` where it reads under a foot;
 - tints patches in up to 3.5 m that look like rock or reef brown, with the
   chart's `+` for a rock, and writes no estimated depth on them;
