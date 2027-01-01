@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,6 +17,8 @@ import (
 	"go.viam.com/rdk/resource"
 
 	"github.com/erh/viam-chartplotter/mapdata/noaa"
+	"github.com/erh/viam-chartplotter/mapdata/osmingest"
+	"github.com/erh/viam-chartplotter/mapdata/osmtiler"
 )
 
 // DataSync Viam resource: keeps the `noaa` MongoDB collection current for the
@@ -26,8 +29,8 @@ import (
 // without anyone running the CLI. Re-runs are cheap — a cell already at the
 // current edition+update in Mongo is skipped without re-downloading or parsing.
 //
-// OSM data changes slowly and its state-sized extracts are big one-off batches,
-// so OSM ingest stays a manual `make ingest-osm-*` step rather than living here.
+// It also keeps the OpenStreetMap regions listed in OSMRegions loaded. Those are
+// big and change slowly, so each is refreshed monthly, not on every pass.
 //
 // Model: erh:viam-chartplotter:datasync.
 var DataSyncModel = resource.ModelNamespace("erh").WithFamily("viam-chartplotter").WithModel("datasync")
@@ -58,6 +61,14 @@ type DataSyncConfig struct {
 	// noaa.IngestDirs.
 	ChartDirs []string `json:"chart_dirs,omitempty"`
 
+	// OSMRegions are the OpenStreetMap regions to keep loaded, by their Geofabrik
+	// id ("central-america", "us/florida"). Each is downloaded and loaded when it
+	// is first listed and every OSMRefreshDays after. Taking one off the list
+	// leaves its data in place.
+	OSMRegions     []string `json:"osm_regions,omitempty"`
+	OSMRefreshDays int      `json:"osm_refresh_days,omitempty"` // default 30
+	OSMDir         string   `json:"osm_dir,omitempty"`          // download dir; default OS cache
+
 	// IntervalHours between sync passes (default 24). Re-runs are cheap — cells
 	// whose edition+update already match in Mongo are skipped.
 	IntervalHours int `json:"interval_hours,omitempty"`
@@ -72,6 +83,14 @@ func (c *DataSyncConfig) Validate(path string) ([]string, []string, error) {
 		if !filepath.IsAbs(dir) {
 			return nil, nil, fmt.Errorf("%s: chart_dirs entry %q must be an absolute path", path, dir)
 		}
+	}
+	for _, r := range c.OSMRegions {
+		if strings.TrimSpace(r) == "" {
+			return nil, nil, fmt.Errorf("%s: osm_regions has an empty entry", path)
+		}
+	}
+	if c.OSMRefreshDays < 0 {
+		return nil, nil, fmt.Errorf("%s: osm_refresh_days can't be negative", path)
 	}
 	return nil, nil, nil
 }
@@ -94,11 +113,22 @@ func (c *DataSyncConfig) encDir() string {
 	if c.ENCDir != "" {
 		return c.ENCDir
 	}
+	return cacheDir("noaa-enc")
+}
+
+func (c *DataSyncConfig) osmDir() string {
+	if c.OSMDir != "" {
+		return c.OSMDir
+	}
+	return cacheDir("osm-sync")
+}
+
+func cacheDir(name string) string {
 	base, err := os.UserCacheDir()
 	if err != nil {
 		base = os.TempDir()
 	}
-	return filepath.Join(base, "viam-chartplotter", "noaa-enc")
+	return filepath.Join(base, "viam-chartplotter", name)
 }
 
 type dataSync struct {
@@ -119,6 +149,11 @@ type dataSync struct {
 	lastErr  string
 	lastDirs noaa.DirStats
 	dirsErr  string
+	osmStat  map[string]osmingest.RegionStatus
+	osmErr   string
+
+	// osmMu keeps a sync_now from loading a region the loop is already loading.
+	osmMu sync.Mutex
 }
 
 func newDataSync(ctx context.Context, _ resource.Dependencies, conf resource.Config, logger logging.Logger) (resource.Resource, error) {
@@ -187,6 +222,44 @@ func (d *dataSync) runOnce(ctx context.Context) {
 	if len(d.cfg.ChartDirs) > 0 && ctx.Err() == nil {
 		d.syncChartDirs(ctx)
 	}
+	if len(d.cfg.OSMRegions) > 0 && ctx.Err() == nil {
+		d.syncOSM(ctx)
+	}
+}
+
+func (d *dataSync) syncOSM(ctx context.Context) {
+	if !d.osmMu.TryLock() {
+		d.logger.Infof("datasync: osm regions are already being synced")
+		return
+	}
+	defer d.osmMu.Unlock()
+	sync := &osmingest.RegionSync{
+		Colls:   osmtiler.OpenOSMCollections(d.coll.Database()),
+		Regions: d.cfg.OSMRegions,
+		Dir:     d.cfg.osmDir(),
+		Refresh: time.Duration(d.cfg.OSMRefreshDays) * 24 * time.Hour,
+		Logf:    func(format string, a ...any) { d.logger.Infof(format, a...) },
+		OnStatus: func(st osmingest.RegionStatus) {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			if d.osmStat == nil {
+				d.osmStat = map[string]osmingest.RegionStatus{}
+			}
+			d.osmStat[st.Region] = st
+		},
+	}
+	err := sync.Run(ctx)
+	d.mu.Lock()
+	d.osmErr = ""
+	if err != nil {
+		d.osmErr = err.Error()
+	}
+	d.mu.Unlock()
+	if err != nil {
+		d.logger.Warnf("datasync: osm regions: %v", err)
+		return
+	}
+	d.logger.Infof("datasync: osm regions are current: %s", strings.Join(d.cfg.OSMRegions, ", "))
 }
 
 func (d *dataSync) syncChartDirs(ctx context.Context) {
@@ -281,6 +354,23 @@ func (d *dataSync) DoCommand(ctx context.Context, cmd map[string]interface{}) (m
 				"errors":      toAnySlice(d.lastDirs.Errors),
 				"lastError":   d.dirsErr,
 			}
+		}
+		if len(d.cfg.OSMRegions) > 0 {
+			regions := map[string]interface{}{}
+			for _, name := range d.cfg.OSMRegions {
+				st, ok := d.osmStat[name]
+				if !ok {
+					regions[name] = map[string]interface{}{"state": "waiting"}
+					continue
+				}
+				r := map[string]interface{}{"state": st.State, "features": st.Features, "error": st.Err}
+				if !st.Loaded.IsZero() {
+					r["loaded"] = st.Loaded.Format(time.RFC3339)
+				}
+				regions[name] = r
+			}
+			out["osmRegions"] = regions
+			out["osmError"] = d.osmErr
 		}
 		return out, nil
 	case "sync_now":

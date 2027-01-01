@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"strings"
 	"sync"
 
 	"go.mongodb.org/mongo-driver/bson"
@@ -183,13 +184,11 @@ func (c *OSMCollections) For(b MinZoomBucket) *mongo.Collection {
 }
 
 // tileQueryProjection lists fields the cursor SHOULDN'T return — the
-// upsert-only identity columns the runtime renderer never touches.
-// Implicit-include semantics keep every other field in the doc
-// (class, kind, geometry, bbox, name, ref, roadKind, minZoom,
-// minLabelZoom) without us having to re-list them on every ingest
-// schema tweak.
+// upsert-only identity columns the runtime renderer never touches. _id and run
+// stay: dedupFeatures needs them. Implicit-include semantics keep every other
+// field in the doc (class, kind, geometry, bbox, name, ref, roadKind, minZoom,
+// minLabelZoom) without us having to re-list them on every ingest schema tweak.
 var tileQueryProjection = bson.M{
-	"_id":       0,
 	"region":    0,
 	"osmType":   0,
 	"osmID":     0,
@@ -199,16 +198,6 @@ var tileQueryProjection = bson.M{
 	// low-geom path (UseLowGeom) coalesces it into "geometry" via aggregation
 	// and uses a different projection.
 	"geomLow": 0,
-}
-
-// tileQueryProjectionWithID is tileQueryProjection minus the _id exclusion —
-// used by the quad fan-out (IncludeID), which dedups on _id.
-var tileQueryProjectionWithID = bson.M{
-	"region":    0,
-	"osmType":   0,
-	"osmID":     0,
-	"ringIndex": 0,
-	"geomLow":   0,
 }
 
 // RenderZoomOffset is how many zoom levels we "back off" the minZoom
@@ -287,12 +276,6 @@ type QueryOptions struct {
 	// (z<=LowGeomMaxZoom), where full-resolution polygons make the huge-bbox
 	// query too slow. Has no effect on features that were never simplified.
 	UseLowGeom bool
-
-	// IncludeID, when true, keeps the document _id in the result (decoded
-	// into Feature.ID) so the quad fan-out can dedup features straddling
-	// sub-box boundaries. Off by default — _id is dead weight for a plain
-	// single-bbox query.
-	IncludeID bool
 }
 
 // tilePaddedBounds returns the tile's lon/lat bbox, expanded by the label
@@ -386,9 +369,6 @@ func fetchFiltered(ctx context.Context, coll *mongo.Collection, filter bson.M, o
 		// fall back to their full geometry transparently. Mirrors mapdata/noaa's
 		// low-geom query path.
 		unset := bson.A{"geomLow", "region", "osmType", "osmID", "ringIndex"}
-		if !opts.IncludeID {
-			unset = append(unset, "_id")
-		}
 		pipeline := mongo.Pipeline{
 			bson.D{{Key: "$match", Value: filter}},
 			bson.D{{Key: "$set", Value: bson.M{"geometry": bson.M{"$ifNull": bson.A{"$geomLow", "$geometry"}}}}},
@@ -396,11 +376,7 @@ func fetchFiltered(ctx context.Context, coll *mongo.Collection, filter bson.M, o
 		}
 		cur, err = coll.Aggregate(ctx, pipeline)
 	} else {
-		proj := tileQueryProjection
-		if opts.IncludeID {
-			proj = tileQueryProjectionWithID
-		}
-		cur, err = coll.Find(ctx, filter, options.Find().SetProjection(proj))
+		cur, err = coll.Find(ctx, filter, options.Find().SetProjection(tileQueryProjection))
 	}
 	if err != nil {
 		return nil, FetchStats{}, fmt.Errorf("find: %w", err)
@@ -487,13 +463,13 @@ func FetchTileFeaturesMulti(ctx context.Context, colls *OSMCollections, z, x, y 
 		total.DecodeFail += r.stats.DecodeFail
 		merged = append(merged, r.feats...)
 	}
-	return merged, total, firstErr
+	return dedupFeatures(merged), total, firstErr
 }
 
 // quadBoxes splits a lon/lat box into its 2×2 equal sub-boxes. The sub-boxes
 // tile the parent exactly, so the union of their $geoIntersects result sets
 // equals the parent's (features straddling the midlines appear in more than
-// one — hence the _id dedup in the quad fetchers).
+// one — hence the dedup in the quad fetchers).
 func quadBoxes(minLon, minLat, maxLon, maxLat float64) [4][4]float64 {
 	midLon := (minLon + maxLon) / 2
 	midLat := (minLat + maxLat) / 2
@@ -505,19 +481,44 @@ func quadBoxes(minLon, minLat, maxLon, maxLat float64) [4][4]float64 {
 	}
 }
 
-// dedupFeaturesByID drops duplicate features (same non-empty ID), keeping the
-// first occurrence. Quad sub-box results are concatenated in fixed quadrant
-// order before this runs, so the surviving copy is deterministic.
-func dedupFeaturesByID(feats []Feature) []Feature {
-	seen := make(map[string]struct{}, len(feats))
+// featureKey identifies one OSM feature whichever region's extract it came from.
+// The same ring of a relation can have a different index in two extracts, so
+// relations are told apart by their bbox instead.
+type featureKey struct {
+	id                             string
+	minLon, minLat, maxLon, maxLat float64
+}
+
+// keyOf strips the region from a feature's ID ("<region>:<type>:<osmID>[:<ring>]").
+func keyOf(f Feature) featureKey {
+	_, id, _ := strings.Cut(f.ID, ":")
+	rel, isRel := strings.CutPrefix(id, "rel:")
+	if !isRel {
+		return featureKey{id: id}
+	}
+	osmID, _, _ := strings.Cut(rel, ":")
+	return featureKey{"rel:" + osmID, f.MinLon, f.MinLat, f.MaxLon, f.MaxLat}
+}
+
+// dedupFeatures keeps one copy of each feature. A feature comes back twice when
+// it straddles two quad sub-boxes, and when two loaded regions overlap, which
+// would double its fill and its label. The most recently loaded copy wins.
+func dedupFeatures(feats []Feature) []Feature {
+	at := make(map[featureKey]int, len(feats))
 	out := feats[:0]
 	for _, f := range feats {
-		if f.ID != "" {
-			if _, dup := seen[f.ID]; dup {
-				continue
-			}
-			seen[f.ID] = struct{}{}
+		if f.ID == "" {
+			out = append(out, f)
+			continue
 		}
+		k := keyOf(f)
+		if i, dup := at[k]; dup {
+			if f.Run > out[i].Run {
+				out[i] = f
+			}
+			continue
+		}
+		at[k] = len(out)
 		out = append(out, f)
 	}
 	return out
@@ -528,11 +529,10 @@ func dedupFeaturesByID(feats []Feature) []Feature {
 // scan on one thread, so a huge overview bbox is wall-clock-bound by a single
 // core; four quarter-scans run in parallel for the same total work (z7
 // overview tile: ~2.6s → ~1.4s). Results are merged in fixed quadrant order
-// and deduped by _id, so the feature SET matches the single query exactly.
+// and deduped, so the feature SET matches the single query exactly.
 func FetchTileFeaturesQuad(ctx context.Context, coll *mongo.Collection, z, x, y int, opts QueryOptions) ([]Feature, FetchStats, error) {
 	minLon, minLat, maxLon, maxLat := tilePaddedBounds(z, x, y, opts)
 	boxes := quadBoxes(minLon, minLat, maxLon, maxLat)
-	opts.IncludeID = true
 
 	type result struct {
 		feats []Feature
@@ -563,12 +563,12 @@ func FetchTileFeaturesQuad(ctx context.Context, coll *mongo.Collection, z, x, y 
 		total.DecodeFail += r.stats.DecodeFail
 		merged = append(merged, r.feats...)
 	}
-	return dedupFeaturesByID(merged), total, firstErr
+	return dedupFeatures(merged), total, firstErr
 }
 
 // FetchTileFeaturesMultiQuad is FetchTileFeaturesMulti with the quad split of
 // FetchTileFeaturesQuad layered on: every (bucket × quadrant) pair queries
-// concurrently, results merge in fixed bucket-major order and dedup by _id.
+// concurrently, results merge in fixed bucket-major order and dedup.
 // Use for the big overview-band scans; at chart-detail zoom the plain Multi
 // is already fast and the split is pointless overhead.
 func FetchTileFeaturesMultiQuad(ctx context.Context, colls *OSMCollections, z, x, y int, opts QueryOptions) ([]Feature, FetchStats, error) {
@@ -582,7 +582,6 @@ func FetchTileFeaturesMultiQuad(ctx context.Context, colls *OSMCollections, z, x
 	buckets := bucketsForQueryZoom(zoom)
 	minLon, minLat, maxLon, maxLat := tilePaddedBounds(z, x, y, opts)
 	boxes := quadBoxes(minLon, minLat, maxLon, maxLat)
-	opts.IncludeID = true
 
 	type result struct {
 		feats []Feature
@@ -621,7 +620,7 @@ func FetchTileFeaturesMultiQuad(ctx context.Context, colls *OSMCollections, z, x
 		total.DecodeFail += r.stats.DecodeFail
 		merged = append(merged, r.feats...)
 	}
-	return dedupFeaturesByID(merged), total, firstErr
+	return dedupFeatures(merged), total, firstErr
 }
 
 // DecodeFeature turns a raw BSON feature document (the shape written
@@ -631,6 +630,7 @@ func FetchTileFeaturesMultiQuad(ctx context.Context, colls *OSMCollections, z, x
 func DecodeFeature(raw bson.Raw) (Feature, error) {
 	var d struct {
 		ID           string            `bson:"_id"`
+		Run          int64             `bson:"run"`
 		Class        string            `bson:"class"`
 		Kind         string            `bson:"kind"`
 		Name         string            `bson:"name"`
@@ -654,6 +654,7 @@ func DecodeFeature(raw bson.Raw) (Feature, error) {
 	}
 	feat := Feature{
 		ID:           d.ID,
+		Run:          d.Run,
 		Class:        ClassFromString(d.Class),
 		Kind:         GeomKindFromString(d.Kind),
 		Coords:       coords,

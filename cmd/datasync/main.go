@@ -32,6 +32,7 @@ import (
 	"go.viam.com/rdk/logging"
 
 	"github.com/erh/viam-chartplotter/mapdata/noaa"
+	"github.com/erh/viam-chartplotter/mapdata/osmingest"
 	"github.com/erh/viam-chartplotter/mapdata/osmtiler"
 	"github.com/erh/viam-chartplotter/mapdata/places"
 )
@@ -60,6 +61,14 @@ func run() error {
 		chartDirs = append(chartDirs, v)
 		return nil
 	})
+	var osmRegions []string
+	flag.Func("osm-region", "OpenStreetMap region to keep loaded, by Geofabrik id (central-america, us/florida); repeat for several", func(v string) error {
+		osmRegions = append(osmRegions, v)
+		return nil
+	})
+	osmRefresh := flag.Duration("osm-refresh", osmingest.DefaultRefresh, "how often to download each --osm-region again")
+	osmDir := flag.String("osm-dir", "./osm-sync", "OpenStreetMap download directory")
+	osmOnly := flag.Bool("osm-only", false, "bring the --osm-region list up to date and exit (no NOAA sync)")
 	flag.Parse()
 
 	if *mongoURI == "" {
@@ -109,6 +118,18 @@ func run() error {
 		return nil
 	}
 
+	logf := func(format string, a ...any) { logger.Infof(format, a...) }
+	osmSync := &osmingest.RegionSync{
+		Colls:   osmtiler.OpenOSMCollections(client.Database(*dbName)),
+		Regions: osmRegions,
+		Dir:     *osmDir,
+		Refresh: *osmRefresh,
+		Logf:    logf,
+	}
+	if *osmOnly {
+		return osmSync.Run(ctx)
+	}
+
 	if *overtureFile != "" {
 		return loadOverture(ctx, client.Database(*dbName), *overtureFile, logger)
 	}
@@ -133,18 +154,7 @@ func run() error {
 		return err
 	}
 
-	logf := func(format string, a ...any) { logger.Infof(format, a...) }
-	once := func() {
-		stats, err := noaa.IngestAll(ctx, coll, store, *minScale, *maxScale, *parallel, logf)
-		if err != nil {
-			logger.Warnf("sync: %v", err)
-		} else {
-			logger.Infof("sync done: %d cells, %d features, %d skipped, %d write-errors",
-				stats.Cells, stats.Docs, stats.CellsSkipped, stats.WriteErrors)
-		}
-		if len(chartDirs) == 0 || ctx.Err() != nil {
-			return
-		}
+	syncChartDirs := func() {
 		low := noaa.OpenLowZoomCollectionIfBuilt(ctx, client.Database(*dbName))
 		ds, err := noaa.IngestDirs(ctx, coll, low, chartDirs, logf)
 		if err != nil {
@@ -153,6 +163,23 @@ func run() error {
 		}
 		logger.Infof("chart dirs done: %d cells, %d features, %d unchanged, %d left to NOAA, %d unsupported files, %d errors",
 			ds.Cells, ds.Docs, ds.Unchanged, ds.NOAAWins, len(ds.Unsupported), len(ds.Errors))
+	}
+	once := func() {
+		stats, err := noaa.IngestAll(ctx, coll, store, *minScale, *maxScale, *parallel, logf)
+		if err != nil {
+			logger.Warnf("sync: %v", err)
+		} else {
+			logger.Infof("sync done: %d cells, %d features, %d skipped, %d write-errors",
+				stats.Cells, stats.Docs, stats.CellsSkipped, stats.WriteErrors)
+		}
+		if len(chartDirs) > 0 && ctx.Err() == nil {
+			syncChartDirs()
+		}
+		if len(osmRegions) > 0 && ctx.Err() == nil {
+			if err := osmSync.Run(ctx); err != nil {
+				logger.Warnf("osm regions: %v", err)
+			}
+		}
 	}
 
 	once()
