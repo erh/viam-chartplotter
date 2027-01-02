@@ -881,7 +881,7 @@ Each of `regions`:
 
 | attribute | type | default | description |
 |-----------|------|---------|-------------|
-| `name` | string | **required** | `bahamas` is known; any other name needs a `bbox` |
+| `name` | string | **required** | `bahamas` is known, and includes Turks and Caicos; any other name needs a `bbox` |
 | `bbox` | [number] | — | `[west, south, east, north]` in degrees, north of the equator |
 | `chart_soundings` | bool | `false` | also calibrate with soundings from charts of 1:25,000 or finer in the region and up to 0.25° around it, for where the boats mostly sounded deep water |
 

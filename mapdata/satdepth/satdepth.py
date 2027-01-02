@@ -51,9 +51,11 @@ SHORE_FOR_S = 25 * 86400  # how long to use OpenStreetMap's shoreline before fet
 
 
 # Regions known by name, as the Sentinel-2 tiles with shallow water in them.
+# The Bahamas include Turks and Caicos, which share the chain and its banks.
 REGIONS = {"bahamas": """
     17QNG 17QPG 17QQE 17QQF 17QQG 17QRE 17QRF 17QRG 17RPH 17RPJ 17RPK 17RPL 17RQH 17RQJ 17RQK 17RQL 17RRH 17RRJ
     18QTK 18QTL 18QTM 18QUK 18QUL 18QUM 18QVK 18QVL 18QVM 18QWK 18QWL 18QWM 18QXJ 18QXK 18QXL 18QYJ 18QYK
+    18QZJ 18QZK 19QBD
     18RTN 18RTP 18RTQ 18RTR 18RUN 18RUP 18RUQ 18RVN""".split()}
 
 
